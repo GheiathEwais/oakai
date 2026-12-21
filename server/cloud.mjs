@@ -1,4 +1,5 @@
 import { check, env } from './local.mjs';
+import { parseCloudStream } from './cloud-stream.mjs';
 
 const services={
   openai:{name:'OpenAI',base:'https://api.openai.com/v1'},
@@ -53,21 +54,5 @@ export async function* streamCloud(c,{model,messages,instructions,maxTokens,sign
       generationConfig:{maxOutputTokens:maxTokens},...(instructions?{systemInstruction:{parts:[{text:instructions}]}}:{})};
   }
   const res=await request(c,path,signal,body);
-  let pending='',completed=false;
-  for await (const chunk of res.body.pipeThrough(new TextDecoderStream())) {
-    const lines=(pending+chunk).split('\n');pending=lines.pop();
-    for(const line of lines){
-      if(!line.startsWith('data:'))continue;
-      const s=line.slice(5).trim();
-      if(!s||s==='[DONE]')continue;
-      const e=JSON.parse(s);
-      check(!e.error&&!['error','response.failed'].includes(e.type),'PROVIDER');
-      if(e.type==='response.output_text.delta'&&e.delta)yield e.delta;
-      if(e.type==='content_block_delta'&&e.delta?.type==='text_delta')yield e.delta.text;
-      for(const part of e.candidates?.[0]?.content?.parts||[])if(part.text&&!part.thought)yield part.text;
-      if(e.type==='message_stop'||e.type==='response.completed'||e.candidates?.[0]?.finishReason)completed=true;
-      check(e.type!=='response.incomplete','OUTPUT_LIMIT');
-    }
-  }
-  check(completed,'STREAM_LOST');
+  yield* parseCloudStream(res.body);
 }
