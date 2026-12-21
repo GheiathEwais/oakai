@@ -1,5 +1,21 @@
-# Continuing Oakai
+# Oakai handoff
 
-Start with README.md and CHECKPOINT.md. This is one Firebase project for Android and web. Use the existing registrations. iOS is planned after verification on a Mac. Use ChatGPT-style conversations and settings, with separate provider, model and agent selection. Use the OpenAI Platform reference for desktop layout. The original Mobbin screenshots are external design references.
+Updated 2026-12-21, Denver time. Open the folder containing this file in VS Code. [CHECKPOINT.md](CHECKPOINT.md) is the status ledger. The owner's project plan defines acceptance steps 01–06. The planning assumptions about missing Firebase access, an empty repository and a pending server are obsolete.
 
-Do not publish service-account JSON or API keys. Private development configuration is stored per machine outside the checkout. Use real provider services only. Ask the owner for missing setup, consent to new expenses or deployments, and stop any affected work when a required integration is unavailable.
+## Where work stopped
+
+The public [main branch](https://github.com/GheiathEwais/oakai) was verified at ca46b1c on resumption. That commit includes chat, AI settings, agent editing and per-chat sync. Commit e730647 covers streaming errors and Windows key initialization. Commit 1eed12b contains the provider gateway and security rules. Commit cbd473b contains the signed-in profile flow.
+
+The previous session stopped during local model integration. It left three GGUF source files, package changes and the web bridge setup on disk. They still need to be wired into the app and tested. Two disposable Firebase test accounts from the interrupted session need cleanup after testing. Use only their private fixture to identify them.
+
+## Development boundaries
+
+- Use one Firebase project, oakai-app, with existing Android package app.oakai.android and the Oakai Web registration. Email/password, Firestore and Storage are enabled. Keep the owner account untouched during tests.
+- The Node.js development gateway runs on Windows loopback. Only the configured owner UID receives the environment connections. Other users add their own. Cloud keys use authenticated encryption and a Windows user-bound DPAPI key. Preserve that key. Client Firebase config, the Admin SDK file, environment, credentials, downloaded models and Mobbin exports stay outside Git.
+- LM Studio uses a trusted LAN. Keep local conversations on device unless the user explicitly chooses to sync an individual chat. A saved agent and its reference files sync separately. Never silently change providers.
+- The owner authorized GitHub sync as GheiathEwais. Do not deploy publicly or enable new billable services. The development allowances are US$1 for the approved Bedrock profile and a separate US$1 combined for OpenAI, Anthropic and Gemini. The approved direct cloud prompts and single Gemini retry were attempted. Actual charges are unknown. Do not repeat them without approval.
+- Target Android and web first. iOS needs a Mac for verification. Use ChatGPT for the conversation and settings reference, and the Platform export for desktop layout.
+
+## Recovery
+
+Use the setup instructions in [README.md](README.md) and [server/README.md](server/README.md). For a regression, check out the previously verified commit in a separate worktree, regenerate client configuration, rebuild, and run the private gateway from that checkout. Do not roll back deployed access rules to test mode or delete user data. No release has been deployed.
