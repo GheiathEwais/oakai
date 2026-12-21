@@ -1,6 +1,6 @@
 # Oakai handoff
 
-Updated 2026-12-21, Denver time. Open this checkout in VS Code and use [CHECKPOINT.md](CHECKPOINT.md) as the status ledger for the six acceptance steps in the owner's project plan. The local planning documents are reference material and stay outside the public repository. Setup, GitHub access and Firebase are active.
+Updated 2026-12-21 at 10:23 MST. Open this checkout in VS Code and use [CHECKPOINT.md](CHECKPOINT.md) as the status ledger for the six acceptance steps in the owner's project plan. The local planning documents are reference material and stay outside the public repository. Setup, GitHub access and Firebase are active.
 
 ## Resume here
 
@@ -8,6 +8,10 @@ Updated 2026-12-21, Denver time. Open this checkout in VS Code and use [CHECKPOI
 2. Follow [README.md](README.md) for the two builds and [server setup](server/README.md) for private configuration. On a configured machine first check http://localhost:7357. If the server is stopped, run `npm --prefix server start` in the repository root. Rebuild the web release after source edits. Repeat `adb reverse tcp:7357 tcp:7357` when reconnecting an Android development device.
 3. The next hardware gate is a physical Android device. Use it to check memory use, import, model loading, stop, and offline generation. Test interrupted transfers and network loss separately. The desktop emulator establishes functionality only. Keep the offline browser check scoped to an already loaded app and runtime.
 4. Continue with the outstanding checks in the ledger. Prioritize failed connection recovery, actual file and tool permission tests, and safe transfer resume. Preserve new local conversations as device-only until explicit opt-in.
+
+## Last verified run
+
+The code at de139a9 passed both builds. The gateway was running at http://localhost:7357 after reloading the replacement Gemini key. No previous test accounts or emulator session should be reused. The last recorded test outcomes and cleanup are in the ledger. On the development PC the private .config/oakai folder under the user profile contains qa-oakai-agent.png and qa-oakai-synced.png as local visual evidence.
 
 ## Current implementation
 

@@ -1,6 +1,6 @@
 # Oakai checkpoint
 
-Updated 2026-12-21, Denver time. This is the status ledger for the six project-plan steps. The development build works on the Android emulator and in Chrome. A production release remains unapproved. Engineering owns implementation and checks. The owner controls external credentials, device access and any spending or deployment changes.
+Updated 2026-12-21 at 10:23 MST. Verified application commit de139a9. This is the status ledger for the six project-plan steps. The development build works on the Android emulator and in Chrome. A production release remains unapproved. Engineering owns implementation and checks. The owner controls external credentials, device access and any spending or deployment changes.
 
 | ID | State | Verified evidence | Remaining gate |
 | --- | --- | --- | --- |
@@ -15,5 +15,9 @@ Updated 2026-12-21, Denver time. This is the status ledger for the six project-p
 
 - The old Gemini credential passed discovery but streaming timed out and the retry returned an error. After the owner replaced it, the configured gemini-4-hydrogen model passed discovery and returned the expected word via the live streaming adapter in 2.106 seconds on one request. The restarted gateway served the web app, returned HTTP 401 to anonymous API access, and returned zero owner connections for a signed-in temporary user.
 - The local test used SmolLM2-135M-Instruct-Q4_K_M.gguf from [bartowski/SmolLM2-135M-Instruct-GGUF](https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF) at revision 09816acd5d99df7be770d85ea30822623dab342c. The 105454432-byte file matched SHA-256 `2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d`. The emulator initially crashed while copying the entire file into the picker response. Streaming bounded chunks fixed the crash. The test establishes execution. Assess answer quality separately.
-- The local model generated answers about France and Spain on the Android emulator. An automated agent prompt was truncated by input injection. Its reply established that the agent ran, but was not counted as an accuracy test.
-- The server tests cover Bedrock and cloud stream framing, errors, refusals and output limits. Run `npm --prefix server test` from the root. Build and recovery commands are in [README.md](README.md) and [HAND_OFF.md](HAND_OFF.md).
+- The local model generated answers about France and Spain on the Android emulator. After restarting the isolated emulator, the final APK reopened the saved local model. A Chrome-created agent ran the verified full prompt on Android. The small model named Paris correctly but conflated it with landmarks. Use this model to check functionality only.
+- The 10 server tests cover Bedrock and cloud stream framing, errors, refusals and output limits. Run `npm --prefix server test` from the root. Build and recovery commands are in [README.md](README.md) and [HAND_OFF.md](HAND_OFF.md).
+
+## End of test run
+
+The final Firestore check found only the single four-message conversation that was explicitly synced. The agent and chat were deleted and both lookups returned HTTP 404. Both disposable Firebase accounts were deleted, their prior tokens each returned HTTP 401 at the gateway, and the private test credential file was removed. The isolated read-only emulator was closed. The local development gateway was left running. The test used no owner login. No new cloud tests or deployments are pending authorization in this session.
