@@ -26,6 +26,26 @@ class OakaiApp extends StatelessWidget {
         onPrimary: paper,
         surface: paper,
         onSurface: ink,
+        surfaceContainerLowest: dark ? const Color(0xff191919) : Colors.white,
+        surfaceContainerLow: dark
+            ? const Color(0xff151515)
+            : const Color(0xfff9f9f9),
+        surfaceContainer: dark
+            ? const Color(0xff2f2f2f)
+            : const Color(0xfff3f3f3),
+        surfaceContainerHigh: dark
+            ? const Color(0xff333333)
+            : const Color(0xffefefef),
+        surfaceContainerHighest: dark
+            ? const Color(0xff393939)
+            : const Color(0xffeaeaea),
+        onSurfaceVariant: dark
+            ? const Color(0xffc0c0c0)
+            : const Color(0xff505050),
+        outlineVariant: dark
+            ? const Color(0xff414141)
+            : const Color(0xffdedede),
+        surfaceTint: Colors.transparent,
       ),
       scaffoldBackgroundColor: paper,
       visualDensity: VisualDensity.standard,

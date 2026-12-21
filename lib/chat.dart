@@ -67,7 +67,9 @@ class _ChatViewState extends State<ChatView> {
     closeDrawer();
     input.clear();
     s.newChat();
-    focus.requestFocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) focus.requestFocus();
+    });
   }
 
   void submit() {
@@ -167,13 +169,16 @@ class _ChatViewState extends State<ChatView> {
   );
   Widget sidebar() {
     final colors = Theme.of(context).colorScheme;
+    final query = filter.text.trim().toLowerCase();
     final rows = s.chats
         .where(
           (c) =>
               c['archived'] == archive &&
-              c['title'].toString().toLowerCase().contains(
-                filter.text.trim().toLowerCase(),
-              ),
+              (query.isEmpty ||
+                  c['title'].toString().toLowerCase().contains(query) ||
+                  (c['messages'] as List).any(
+                    (m) => m['text'].toString().toLowerCase().contains(query),
+                  )),
         )
         .toList();
     return ColoredBox(
@@ -380,13 +385,15 @@ class _ChatViewState extends State<ChatView> {
       settings();
       return;
     }
-    if (s.currentId != null && id != s.selectedId) {
+    if (s.turns.isNotEmpty && id != s.selectedId) {
       final ok = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('Start a new chat?'),
-          content: const Text(
-            'Your existing conversation stays in history. Its messages won’t be sent to the new model.',
+          content: Text(
+            s.temporary
+                ? 'This ends your temporary conversation and starts a fresh temporary chat.'
+                : 'Your existing conversation stays in history. Its messages won’t be sent to the new model.',
           ),
           actions: [
             TextButton(
@@ -489,6 +496,17 @@ class _ChatViewState extends State<ChatView> {
                   onPressed: s.selected == null ? null : s.retry,
                   icon: const Icon(Icons.refresh, size: 20),
                 ),
+              if (!s.temporary && !s.sending && s.current != null)
+                IconButton(
+                  tooltip: 'Branch in new chat',
+                  onPressed: s.selected == null
+                      ? null
+                      : () async {
+                          await s.branch(i);
+                          if (mounted) toEnd();
+                        },
+                  icon: const Icon(Icons.fork_right_rounded, size: 20),
+                ),
               Expanded(
                 child: Text(
                   m['model'] ?? '',
@@ -508,7 +526,9 @@ class _ChatViewState extends State<ChatView> {
 
   Widget composer() {
     final color = Theme.of(context).colorScheme;
+    final unavailable = s.turns.isNotEmpty && s.selected == null && !s.loading;
     return Padding(
+      key: const ValueKey('chat-composer'),
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 14),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -527,11 +547,22 @@ class _ChatViewState extends State<ChatView> {
                 ),
               ],
             ),
+          if (unavailable)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Text(
+                'Reconnect the original model to continue this chat.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: color.onSurfaceVariant),
+              ),
+            ),
           if (!s.loading && s.selected == null)
             FilledButton(
-              onPressed: s.choices.isEmpty ? settings : picker,
+              onPressed: unavailable || s.choices.isEmpty ? settings : picker,
               child: Text(
-                s.choices.isEmpty
+                unavailable
+                    ? 'Open AI settings'
+                    : s.choices.isEmpty
                     ? 'Connect a provider'
                     : 'Choose an available model',
               ),
@@ -603,11 +634,13 @@ class _ChatViewState extends State<ChatView> {
                 ],
               ),
             ),
-          if (s.selected?.isLocal == true)
+          if (s.temporary || s.selected?.isLocal == true)
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Text(
-                s.localOnly
+                s.temporary
+                    ? 'Temporary · No Oakai history. Your provider may retain messages.'
+                    : s.localOnly
                     ? 'Local chat · Saved on this device'
                     : 'Local model · Chat synced',
                 style: TextStyle(fontSize: 12, color: color.onSurfaceVariant),
@@ -650,7 +683,8 @@ class _ChatViewState extends State<ChatView> {
                               children: [
                                 Flexible(
                                   child: Text(
-                                    s.selected?.label ?? 'Oakai',
+                                    s.selected?.label ??
+                                        (has ? 'Model unavailable' : 'Oakai'),
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
                                       fontSize: 17,
@@ -667,6 +701,16 @@ class _ChatViewState extends State<ChatView> {
                           ),
                         ),
                         const Spacer(),
+                        if (!has && s.selected != null)
+                          IconButton(
+                            tooltip: s.temporary
+                                ? 'Use chat history'
+                                : 'Temporary chat',
+                            isSelected: s.temporary,
+                            onPressed: s.toggleTemporary,
+                            selectedIcon: const Icon(Icons.visibility_off),
+                            icon: const Icon(Icons.visibility_off_outlined),
+                          ),
                         if (!wide)
                           IconButton(
                             onPressed: s.sending ? null : reset,
@@ -706,6 +750,8 @@ class _ChatViewState extends State<ChatView> {
                                 Text(
                                   s.choices.isEmpty
                                       ? 'Set up Oakai'
+                                      : s.temporary
+                                      ? 'Temporary chat'
                                       : 'What can I help with?',
                                   textAlign: TextAlign.center,
                                   style: TextStyle(

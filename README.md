@@ -52,6 +52,9 @@ Launch Oakai from the app drawer. Reapply the reverse mapping after reconnecting
 - Direct LM Studio connections stay on the device. Connect to a trusted LAN endpoint and allow the browser to reach it. With HTTP the LAN connection is unencrypted. For an opted-in chat configure the same name, endpoint and model on both devices. The owner's managed LM Studio connection runs through the local development gateway.
 - In **Local models**, choose **Import GGUF** or select a public file on Hugging Face. Check the model card, license and memory requirements first. Downloads check the pinned revision, byte count and SHA-256. Imported files are checked for a GGUF header and stored within the app. Model compatibility and performance depend on the device. The first message loads the model. Use **Unload from memory** to free the runtime.
 - LM Studio and GGUF histories start locally. Use **Chat options → Sync this chat** to upload a specific conversation and sync future messages in that thread. Clearing site data or removing the app can erase local conversations and models. Model files are never synced.
+- To use a GGUF agent on another device, sign in with the same account and install the exact same model file there. Oakai matches the file contents across devices. A missing default requires explicit model selection.
+- **Temporary chat** is available before the first message. It keeps the conversation out of Oakai history. Your selected provider still receives messages and may retain them. Opening another chat ends the temporary session.
+- **Branch in new chat** copies the conversation through the selected reply. A branch using LM Studio or GGUF starts locally with its own sync choice. Search matches both titles and message text in the current history view.
 
 ## Development limits
 

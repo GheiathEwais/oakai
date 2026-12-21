@@ -71,6 +71,8 @@ class Session extends ChangeNotifier {
   Data enabled = {};
   bool loading = true, sending = false, _disposed = false, _cancelled = false;
   bool _vaultReady = false;
+  bool temporary = false;
+  bool _branching = false;
   String get storageKey => 'oakai-${user.uid}';
   List<Data> get connections => [...cloud, ...device];
   List<Data> get chats => [...localChats, ...synced]
@@ -79,9 +81,24 @@ class Session extends ChangeNotifier {
       return (b['updated'] as int).compareTo(a['updated'] as int);
     });
   Data? get current => chats.where((c) => c['id'] == currentId).firstOrNull;
-  bool get localOnly =>
-      current?['local'] == true ||
-      (currentId == null && selected?.isLocal == true);
+  bool get localOnly {
+    final chat = current;
+    return chat == null ? selected?.isLocal == true : chat['local'] == true;
+  }
+
+  // Old installs used a device file identifier for local model choices.
+  String _route(String id) {
+    for (final m in installed) {
+      final legacy = 'gguf/${m['id']}';
+      if (id == legacy ||
+          (id.startsWith('agent/') && id.endsWith('/$legacy'))) {
+        final prefix = id.substring(0, id.length - legacy.length);
+        return '${prefix}gguf/${m['key']}';
+      }
+    }
+    return id;
+  }
+
   bool isEnabled(Data c, Data m) =>
       m['available'] == true &&
       (enabled['${c['id']}/${m['id']}'] ?? m['enabled']) == true;
@@ -89,7 +106,7 @@ class Session extends ChangeNotifier {
     for (final m in installed)
       Choice(
         'gguf',
-        m['id'],
+        m['key'],
         (m['name'] as String).replaceFirst(
           RegExp(r'\.gguf$', caseSensitive: false),
           '',
@@ -112,7 +129,7 @@ class Session extends ChangeNotifier {
     final list = models;
     final added = <Choice>[];
     for (final a in agents) {
-      final m = list.where((v) => v.id == a['choice']).firstOrNull;
+      final m = list.where((v) => v.id == _route(a['choice'])).firstOrNull;
       if (m != null) {
         added.add(
           Choice(
@@ -132,10 +149,12 @@ class Session extends ChangeNotifier {
   Choice? get selected {
     final items = choices;
     if (selectedId != null) {
-      return items.where((v) => v.id == selectedId).firstOrNull;
+      return items.where((v) => v.id == _route(selectedId!)).firstOrNull;
     }
-    return items.where((v) => v.id == defaultId).firstOrNull ??
-        models.firstOrNull;
+    if (defaultId.isNotEmpty) {
+      return items.where((v) => v.id == _route(defaultId)).firstOrNull;
+    }
+    return models.firstOrNull;
   }
 
   void update() {
@@ -310,13 +329,24 @@ class Session extends ChangeNotifier {
       home.collection('agents').doc(id).delete();
   void select(String id) {
     if (sending) return;
-    if (currentId != null && id != selectedId) newChat();
+    if (turns.isNotEmpty && id != selectedId) {
+      final wasTemporary = temporary;
+      newChat();
+      temporary = wasTemporary;
+    }
     selectedId = id;
+    clear();
+  }
+
+  void toggleTemporary() {
+    if (sending || currentId != null || turns.isNotEmpty) return;
+    temporary = !temporary;
     clear();
   }
 
   void newChat() {
     if (sending) return;
+    temporary = false;
     currentId = null;
     turns = [];
     selectedId = null;
@@ -325,10 +355,46 @@ class Session extends ChangeNotifier {
 
   void open(Data chat) {
     if (sending) return;
+    temporary = false;
     currentId = chat['id'];
     selectedId = chat['choice'];
     turns = List<Data>.from(chat['messages']);
     clear();
+  }
+
+  Future<void> branch(int index) async {
+    final source = current;
+    final model = selected;
+    if (_branching ||
+        source == null ||
+        model == null ||
+        temporary ||
+        sending ||
+        index < 0 ||
+        index >= turns.length ||
+        turns[index]['role'] != 'assistant') {
+      return;
+    }
+    _branching = true;
+    final copy = <String, dynamic>{
+      'id': home.collection('chats').doc().id,
+      'title':
+          'Branch · ${String.fromCharCodes(source['title'].toString().runes.take(60))}',
+      'messages': turns.take(index + 1).toList(),
+      'choice': model.id,
+      'updated': DateTime.now().millisecondsSinceEpoch,
+      'pinned': false, 'archived': false,
+      // A new local branch needs its own opt-in, even if its parent was synced.
+      'local': model.isLocal || source['local'] == true,
+    };
+    try {
+      await _save(copy);
+      if (!_disposed && currentId == source['id'] && !sending) open(copy);
+    } catch (e) {
+      problem(e);
+    } finally {
+      _branching = false;
+    }
   }
 
   Future<void> _save(Data c) async {
@@ -401,6 +467,15 @@ class Session extends ChangeNotifier {
     ];
     final local = device.where((c) => c['id'] == active.connection).firstOrNull;
     final onDevice = active.connection == 'gguf';
+    final file = onDevice
+        ? installed.where((m) => m['key'] == active.model).firstOrNull
+        : null;
+    if (onDevice && file == null) {
+      problem(
+        const OakError('Install the original GGUF file to continue this chat.'),
+      );
+      return;
+    }
     if (active.isLocal &&
         !onDevice &&
         local == null &&
@@ -445,7 +520,7 @@ class Session extends ChangeNotifier {
       'choice': active.id,
       'updated': DateTime.now().millisecondsSinceEpoch,
     };
-    currentId = chat['id'];
+    currentId = temporary ? null : chat['id'];
     selectedId = active.id;
     turns = next;
     update();
@@ -455,13 +530,15 @@ class Session extends ChangeNotifier {
       'text': '',
     };
     try {
-      if (retryFrom == null) await _save({...chat, 'messages': turns});
+      if (!temporary && retryFrom == null) {
+        await _save({...chat, 'messages': turns});
+      }
       if (_cancelled || _disposed) return;
       final context = List<Data>.of(turns);
       turns = [...turns, reply];
       update();
       final stream = onDevice
-          ? gguf.generate(active.model, context, active.instructions)
+          ? gguf.generate(file!['id'], context, active.instructions)
           : gateway.generate(active, context, local);
       await for (final delta in stream) {
         if (_cancelled || _disposed) break;
@@ -477,7 +554,7 @@ class Session extends ChangeNotifier {
         turns = previous;
       } else if (reply['text'] == '') {
         turns.remove(reply);
-      } else if (!_disposed) {
+      } else if (!_disposed && !temporary) {
         try {
           await _save({...chat, 'messages': turns});
         } catch (e) {

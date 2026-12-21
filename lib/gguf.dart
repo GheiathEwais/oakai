@@ -37,8 +37,10 @@ void _checkHeader(Uint8List bytes, int size) {
 
 class GgufStore {
   GgufStore(String uid)
-    : _files = GgufFiles(crypto.sha256.convert(utf8.encode(uid)).toString());
+    : _owner = uid,
+      _files = GgufFiles(crypto.sha256.convert(utf8.encode(uid)).toString());
 
+  final String _owner;
   final GgufFiles _files;
   LlamaEngine? _engine;
   String? _loadedId;
@@ -63,8 +65,14 @@ class GgufStore {
         data['size'] != await _files.size('$id.gguf')) {
       throw _unavailable;
     }
-    return {'id': id, 'name': data['name'], 'size': data['size']};
+    // Device filenames stay random. The same account can reconnect an agent
+    // or a synced chat only when it has the exact same model bytes.
+    final key = _modelKey(data['sha256']);
+    return {'id': id, 'key': key, 'name': data['name'], 'size': data['size']};
   }
+
+  String _modelKey(String digest) =>
+      crypto.sha256.convert(utf8.encode('$_owner/$digest')).toString();
 
   Future<List<Map<String, dynamic>>> list() async {
     final models = <Map<String, dynamic>>[];
@@ -148,15 +156,25 @@ class GgufStore {
     _begin();
     var installed = false;
     try {
+      final existing = await list();
+      const duplicate = OakError('This model is already installed.');
+      if (expected != null &&
+          existing.any((m) => m['key'] == _modelKey(expected))) {
+        throw duplicate;
+      }
       progress(0);
       await _files.write('$id.gguf', checkedBytes());
       if (await _files.size('$id.gguf') != size) throw _invalidFile;
+      final digestText = digest.events.single.toString();
+      if (existing.any((m) => m['key'] == _modelKey(digestText))) {
+        throw duplicate;
+      }
       // A separate, tiny metadata file publishes the already verified model.
       // Neither the user-supplied name nor the UID ever becomes a path.
       final metadata = jsonEncode({
         'name': label,
         'size': size,
-        'sha256': digest.events.single.toString(),
+        'sha256': digestText,
       });
       await _files.write('$id.json', Stream.value(utf8.encode(metadata)));
       installed = true;

@@ -4,6 +4,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'session.dart';
+import 'document.dart';
 import 'model_library.dart';
 
 class AiSettings extends StatefulWidget {
@@ -356,10 +357,15 @@ class _ConnectionModelsState extends _SettingsState<_ConnectionModels> {
   String _query = '';
 
   Future<void> _remove(Data connection) async {
+    final affected = widget.controller.agents
+        .where((a) => a['choice'].toString().startsWith("${connection['id']}/"))
+        .map((a) => a['name'])
+        .join(', ');
     if (await _confirm(
           context,
           'Remove connection?',
-          'Remove “${connection['name']}” and its models from Oakai?',
+          'Remove “${connection['name']}” and its models from Oakai?'
+              '${affected.isEmpty ? '' : '\n\nThese agents will need another model to work again.\n$affected'}',
           'Remove',
         ) &&
         mounted) {
@@ -701,6 +707,7 @@ class _Section extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 9),
               child: Semantics(
+                container: true,
                 header: true,
                 child: Text(
                   title!,
@@ -1034,18 +1041,16 @@ class _AgentEditorState extends _SettingsState<_AgentEditor> {
   }
 
   Future<void> _filesFromDevice() async {
-    final picked = await openFiles(
-      acceptedTypeGroups: const [
-        XTypeGroup(
-          label: 'Text and Markdown',
-          extensions: ['txt', 'md', 'markdown'],
-          mimeTypes: ['text/plain', 'text/markdown', 'text/x-markdown'],
-          uniformTypeIdentifiers: [
-            'public.plain-text',
-            'net.daringfireball.markdown',
-          ],
-        ),
-      ],
+    final picked = await Document.references(
+      const XTypeGroup(
+        label: 'Text and Markdown',
+        extensions: ['txt', 'md', 'markdown'],
+        mimeTypes: ['text/plain', 'text/markdown', 'text/x-markdown'],
+        uniformTypeIdentifiers: [
+          'public.plain-text',
+          'net.daringfireball.markdown',
+        ],
+      ),
     );
     if (_files.length + picked.length > 3) {
       throw const FormatException('Choose up to 3 files in total.');
@@ -1070,10 +1075,10 @@ class _AgentEditorState extends _SettingsState<_AgentEditor> {
           'A file with that name is already attached.',
         );
       }
-      if (await file.length() > remaining) {
+      if (file.size > remaining) {
         throw const FormatException('Keep the total file size under 24 KB.');
       }
-      final bytes = await file.readAsBytes();
+      final bytes = await file.readTextFile(remaining);
       remaining -= bytes.length;
       if (remaining < 0) {
         throw const FormatException('Keep the total file size under 24 KB.');

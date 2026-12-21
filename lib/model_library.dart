@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'session.dart';
+import 'document.dart';
 
 String fileSize(int size) => size >= 1073741824
     ? '${(size / 1073741824).toStringAsFixed(2)} GiB'
@@ -159,7 +160,7 @@ class _ModelLibraryState extends State<ModelLibrary> {
 
   Future<void> install({Data? remote}) async {
     if (installing != null) return;
-    XFile? picked;
+    Document? picked;
     late String name;
     late int size;
     Uri? url;
@@ -175,18 +176,16 @@ class _ModelLibraryState extends State<ModelLibrary> {
       );
       if (!ok || !mounted) return;
     } else {
-      picked = await openFile(
-        acceptedTypeGroups: const [
-          XTypeGroup(
-            label: 'GGUF',
-            extensions: ['gguf'],
-            mimeTypes: ['application/octet-stream', 'application/x-gguf'],
-          ),
-        ],
+      picked = await Document.choose(
+        type: const XTypeGroup(
+          label: 'GGUF',
+          extensions: ['gguf'],
+          mimeTypes: ['application/octet-stream', 'application/x-gguf'],
+        ),
       );
       if (picked == null || !mounted) return;
       name = picked.name;
-      size = await picked.length();
+      size = picked.size;
       if (!name.toLowerCase().endsWith('.gguf')) {
         throw const OakError('Choose a GGUF file.');
       }
