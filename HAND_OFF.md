@@ -2,11 +2,11 @@
 
 Updated 2026-12-21, Denver time. Open the folder containing this file in VS Code. [CHECKPOINT.md](CHECKPOINT.md) is the status ledger. The owner's project plan defines acceptance steps 01–06. The planning assumptions about missing Firebase access, an empty repository and a pending server are obsolete.
 
-## Where work stopped
+## What changed
 
 The public [main branch](https://github.com/GheiathEwais/oakai) was verified at ca46b1c on resumption. That commit includes chat, AI settings, agent editing and per-chat sync. Commit e730647 covers streaming errors and Windows key initialization. Commit 1eed12b contains the provider gateway and security rules. Commit cbd473b contains the signed-in profile flow.
 
-The previous session stopped during local model integration. It left three GGUF source files, package changes and the web bridge setup on disk. They still need to be wired into the app and tested. Two disposable Firebase test accounts from the interrupted session need cleanup after testing. Use only their private fixture to identify them.
+Resumed in VS Code and connected the GGUF runtime and device storage to the chat picker and AI settings. The new local library supports public Hugging Face discovery, quantization filtering, downloads with integrity checks, local import, memory unloading and removal. Direct LM Studio connections use an account-scoped identifier derived from the server origin and connection name, so a second device can rejoin a synced chat after configuring its own token. Both approved LM Studio prompts have now been used. See the checkpoint for exact test outcomes.
 
 ## Development boundaries
 

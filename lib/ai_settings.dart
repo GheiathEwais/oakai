@@ -4,6 +4,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'session.dart';
+import 'model_library.dart';
 
 class AiSettings extends StatefulWidget {
   const AiSettings({super.key, required this.session});
@@ -122,6 +123,19 @@ class _AiSettingsState extends _SettingsState<AiSettings> {
               ),
             ],
           ),
+          _Section(
+            title: 'On this device',
+            children: [
+              _Row(
+                title: 'Local models',
+                icon: Icons.download_outlined,
+                detail: controller.installed.isEmpty
+                    ? 'Browse Hugging Face or import GGUF'
+                    : '${controller.installed.length} installed',
+                onTap: () => _open(context, ModelLibrary(session: controller)),
+              ),
+            ],
+          ),
           if (choices.isNotEmpty)
             _Section(
               title: 'New chats',
@@ -137,7 +151,9 @@ class _AiSettingsState extends _SettingsState<AiSettings> {
                 ),
               ],
             ),
-          if (connections.isNotEmpty || controller.agents.isNotEmpty)
+          if (canCreate ||
+              connections.isNotEmpty ||
+              controller.agents.isNotEmpty)
             _Section(
               title: 'Agents',
               note: canCreate

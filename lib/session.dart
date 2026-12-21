@@ -6,7 +6,10 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'package:crypto/crypto.dart' as crypto;
+
 import 'connections.dart';
+import 'gguf.dart';
 export 'connections.dart';
 
 class Session extends ChangeNotifier {
@@ -15,6 +18,47 @@ class Session extends ChangeNotifier {
   }
   final User user;
   final Gateway gateway;
+  late final gguf = GgufStore(user.uid);
+  List<Data> installed = [];
+  String? libraryError;
+
+  Future<void> refreshModels() async {
+    try {
+      installed = await gguf.list();
+      libraryError = null;
+    } catch (e) {
+      libraryError = friendly(e);
+    }
+    update();
+  }
+
+  Future<void> installModel({
+    required String name,
+    required int size,
+    required Stream<List<int>> bytes,
+    String? sha256,
+    required void Function(double) progress,
+  }) async {
+    await gguf.install(
+      name: name,
+      size: size,
+      bytes: bytes,
+      sha256: sha256,
+      progress: progress,
+    );
+    await refreshModels();
+  }
+
+  Future<void> uninstallModel(Data model) async {
+    await gguf.remove(model['id']);
+    await refreshModels();
+  }
+
+  Future<void> unloadModel() async {
+    await gguf.unload();
+    update();
+  }
+
   late final home = FirebaseFirestore.instance
       .collection('users')
       .doc(user.uid);
@@ -42,6 +86,17 @@ class Session extends ChangeNotifier {
       m['available'] == true &&
       (enabled['${c['id']}/${m['id']}'] ?? m['enabled']) == true;
   List<Choice> get models => [
+    for (final m in installed)
+      Choice(
+        'gguf',
+        m['id'],
+        (m['name'] as String).replaceFirst(
+          RegExp(r'\.gguf$', caseSensitive: false),
+          '',
+        ),
+        'On this device',
+        true,
+      ),
     for (final c in connections)
       for (final m in (c['models'] as List).cast<Data>())
         if (isEnabled(c, m))
@@ -101,6 +156,7 @@ class Session extends ChangeNotifier {
     for (final d in s.docs) {...d.data(), 'id': d.id},
   ];
   Future<void> _init() async {
+    unawaited(refreshModels());
     subscriptions.add(
       home.collection('agents').snapshots().listen((snap) {
         agents = docs(snap);
@@ -182,10 +238,21 @@ class Session extends ChangeNotifier {
           old['baseUrl'] == values['baseUrl']) {
         values['token'] = old['token'];
       }
-      result = await gateway.discoverLocal({
-        ...values,
-        'id': id ?? home.collection('chats').doc().id,
-      });
+      // A second device can reconnect an opted-in chat by configuring the
+      // same named server. Keep the URL and token out of Firestore.
+      final uri = Uri.parse(values['baseUrl'] as String);
+      final fingerprint = crypto.sha256
+          .convert(
+            utf8.encode(jsonEncode([user.uid, uri.origin, values['name']])),
+          )
+          .toString();
+      final key = 'lm-$fingerprint';
+      if (device.any((item) => item['id'] == key && item['id'] != id)) {
+        throw const OakError(
+          'This server already has a connection with that name.',
+        );
+      }
+      result = await gateway.discoverLocal({...values, 'id': key});
       await saveLocal(devices: [...device.where((c) => c['id'] != id), result]);
     } else {
       result = await gateway.api(
@@ -313,6 +380,7 @@ class Session extends ChangeNotifier {
   void stop() {
     _cancelled = true;
     gateway.stop();
+    gguf.stop();
   }
 
   Future<void> retry() async {
@@ -332,13 +400,18 @@ class Session extends ChangeNotifier {
       {'role': 'user', 'text': text},
     ];
     final local = device.where((c) => c['id'] == active.connection).firstOrNull;
-    if (active.isLocal && local == null && active.connection != 'owner-lm') {
+    final onDevice = active.connection == 'gguf';
+    if (active.isLocal &&
+        !onDevice &&
+        local == null &&
+        active.connection != 'owner-lm') {
       problem(const OakError('Reconnect this device to the original model.'));
       return;
     }
     if (next.length > 79 ||
         utf8.encode(text).length > 48000 ||
-        (local == null &&
+        (!onDevice &&
+            local == null &&
             utf8
                     .encode(
                       jsonEncode({
@@ -387,7 +460,10 @@ class Session extends ChangeNotifier {
       final context = List<Data>.of(turns);
       turns = [...turns, reply];
       update();
-      await for (final delta in gateway.generate(active, context, local)) {
+      final stream = onDevice
+          ? gguf.generate(active.model, context, active.instructions)
+          : gateway.generate(active, context, local);
+      await for (final delta in stream) {
         if (_cancelled || _disposed) break;
         reply['text'] += delta;
         update();
@@ -418,6 +494,7 @@ class Session extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     stop();
+    unawaited(gguf.dispose());
     for (final s in subscriptions) {
       s.cancel();
     }
