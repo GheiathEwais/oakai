@@ -67,3 +67,7 @@ server/*.local
 **/*.pem
 **/*.p12
 *.key
+*.dpapi
+*.gguf
+android/.kotlin/
+web/webgpu_bridge/

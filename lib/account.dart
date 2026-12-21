@@ -17,7 +17,9 @@ Reference _avatar(String uid) =>
     FirebaseStorage.instance.ref('users/$uid/profile/avatar');
 
 class AccountScreen extends StatefulWidget {
-  const AccountScreen({super.key, required this.user});
+  const AccountScreen({super.key, required this.user, required this.onAi});
+
+  final VoidCallback onAi;
 
   final User user;
 
@@ -43,6 +45,7 @@ class _AccountScreenState extends State<AccountScreen> {
     setState(() => _signingOut = true);
     try {
       await FirebaseAuth.instance.signOut();
+      if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);
     } catch (_) {
       if (!mounted) return;
       setState(() => _signingOut = false);
@@ -163,6 +166,13 @@ class _AccountScreenState extends State<AccountScreen> {
                             ),
                           ],
                         ),
+                      ),
+                      const Divider(height: 1, indent: 18, endIndent: 18),
+                      ListTile(
+                        onTap: _signingOut ? null : widget.onAi,
+                        leading: const Icon(Icons.tune, size: 21),
+                        title: const Text('Providers, models and agents'),
+                        trailing: const Icon(Icons.chevron_right),
                       ),
                       const Divider(height: 1, indent: 18, endIndent: 18),
                       ListTile(

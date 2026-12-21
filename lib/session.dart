@@ -1,0 +1,426 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import 'connections.dart';
+export 'connections.dart';
+
+class Session extends ChangeNotifier {
+  Session(this.user) : gateway = Gateway(user) {
+    _init();
+  }
+  final User user;
+  final Gateway gateway;
+  late final home = FirebaseFirestore.instance
+      .collection('users')
+      .doc(user.uid);
+  static const vault = FlutterSecureStorage();
+  final subscriptions = <StreamSubscription<dynamic>>[];
+  List<Data> cloud = [], device = [], agents = [], localChats = [], synced = [];
+  List<Data> turns = [];
+  String? currentId, selectedId, error;
+  String defaultId = '';
+  Data enabled = {};
+  bool loading = true, sending = false, _disposed = false, _cancelled = false;
+  bool _vaultReady = false;
+  String get storageKey => 'oakai-${user.uid}';
+  List<Data> get connections => [...cloud, ...device];
+  List<Data> get chats => [...localChats, ...synced]
+    ..sort((a, b) {
+      if (a['pinned'] != b['pinned']) return a['pinned'] == true ? -1 : 1;
+      return (b['updated'] as int).compareTo(a['updated'] as int);
+    });
+  Data? get current => chats.where((c) => c['id'] == currentId).firstOrNull;
+  bool get localOnly =>
+      current?['local'] == true ||
+      (currentId == null && selected?.isLocal == true);
+  bool isEnabled(Data c, Data m) =>
+      m['available'] == true &&
+      (enabled['${c['id']}/${m['id']}'] ?? m['enabled']) == true;
+  List<Choice> get models => [
+    for (final c in connections)
+      for (final m in (c['models'] as List).cast<Data>())
+        if (isEnabled(c, m))
+          Choice(
+            c['id'],
+            m['id'],
+            m['name'],
+            c['name'],
+            c['type'] == 'lmstudio',
+          ),
+  ];
+  List<Choice> get choices {
+    final list = models;
+    final added = <Choice>[];
+    for (final a in agents) {
+      final m = list.where((v) => v.id == a['choice']).firstOrNull;
+      if (m != null) {
+        added.add(
+          Choice(
+            m.connection,
+            m.model,
+            a['name'],
+            m.provider,
+            m.isLocal,
+            agent: a,
+          ),
+        );
+      }
+    }
+    return [...added, ...list];
+  }
+
+  Choice? get selected {
+    final items = choices;
+    if (selectedId != null) {
+      return items.where((v) => v.id == selectedId).firstOrNull;
+    }
+    return items.where((v) => v.id == defaultId).firstOrNull ??
+        models.firstOrNull;
+  }
+
+  void update() {
+    if (!_disposed) notifyListeners();
+  }
+
+  void problem(Object e) {
+    error = friendly(e);
+    update();
+  }
+
+  void clear() {
+    error = null;
+    update();
+  }
+
+  List<Data> docs(QuerySnapshot<Map<String, dynamic>> s) => [
+    for (final d in s.docs) {...d.data(), 'id': d.id},
+  ];
+  Future<void> _init() async {
+    subscriptions.add(
+      home.collection('agents').snapshots().listen((snap) {
+        agents = docs(snap);
+        update();
+      }, onError: problem),
+    );
+    subscriptions.add(
+      home.collection('chats').snapshots().listen((snap) {
+        synced = docs(snap);
+        if (!sending && currentId != null && current?['local'] != true) {
+          if (current == null) {
+            currentId = null;
+            turns = [];
+            selectedId = null;
+          } else {
+            turns = List<Data>.from(current!['messages']);
+            selectedId = current!['choice'];
+          }
+        }
+        update();
+      }, onError: problem),
+    );
+    subscriptions.add(
+      home.collection('settings').doc('ai').snapshots().listen((snap) {
+        final prefs = snap.data();
+        defaultId = prefs?['default'] ?? '';
+        enabled = Data.from(prefs?['enabled'] ?? {});
+        update();
+      }, onError: problem),
+    );
+    try {
+      final saved = await vault.read(key: storageKey);
+      if (saved != null) {
+        final obj = jsonDecode(saved);
+        device = List<Data>.from(obj['devices']);
+        localChats = List<Data>.from(obj['chats']);
+      }
+      _vaultReady = true;
+    } catch (_) {
+      error = 'This device couldn’t open local storage.';
+    }
+    try {
+      await reload();
+    } catch (e) {
+      error = friendly(e);
+    }
+    loading = false;
+    update();
+  }
+
+  Future<void> reload() async {
+    final obj = await gateway.api('connections');
+    cloud = List<Data>.from(obj['connections']);
+    update();
+  }
+
+  Future<void> saveLocal({List<Data>? devices, List<Data>? history}) async {
+    if (!_vaultReady) {
+      throw const OakError('Reopen Oakai to reconnect to local storage.');
+    }
+    final nextDevices = devices ?? device;
+    final nextChats = history ?? localChats;
+    await vault.write(
+      key: storageKey,
+      value: jsonEncode({'devices': nextDevices, 'chats': nextChats}),
+    );
+    device = nextDevices;
+    localChats = nextChats;
+  }
+
+  Future<void> connection(Data values, {bool refresh = false}) async {
+    final id = values['id'];
+    final isDevice = values['type'] == 'lmstudio' && values['managed'] != true;
+    Data result;
+    if (isDevice) {
+      final old = device.where((c) => c['id'] == id).firstOrNull;
+      if (values['token'] == '' &&
+          old != null &&
+          old['baseUrl'] == values['baseUrl']) {
+        values['token'] = old['token'];
+      }
+      result = await gateway.discoverLocal({
+        ...values,
+        'id': id ?? home.collection('chats').doc().id,
+      });
+      await saveLocal(devices: [...device.where((c) => c['id'] != id), result]);
+    } else {
+      result = await gateway.api(
+        refresh ? 'refresh' : 'connect',
+        refresh ? {'id': id} : values,
+      );
+      if (id == null) {
+        cloud.add(result);
+      } else {
+        cloud = cloud.map((c) => c['id'] == id ? result : c).toList();
+      }
+    }
+    error = null;
+    update();
+  }
+
+  Future<void> removeConnection(Data c) async {
+    if (c['managed'] == true) return;
+    if (c['type'] == 'lmstudio') {
+      await saveLocal(
+        devices: device.where((m) => m['id'] != c['id']).toList(),
+      );
+    } else {
+      await gateway.api('remove', {'id': c['id']});
+      cloud.removeWhere((m) => m['id'] == c['id']);
+    }
+    update();
+  }
+
+  Future<void> preferences({
+    String? defaultChoice,
+    String? key,
+    bool? value,
+  }) async {
+    final previous = defaultId;
+    final old = enabled;
+    if (defaultChoice != null) defaultId = defaultChoice;
+    if (key != null) enabled = {...enabled, key: value};
+    update();
+    try {
+      await home.collection('settings').doc('ai').set({
+        'default': defaultId,
+        'enabled': enabled,
+      });
+    } catch (e) {
+      enabled = old;
+      defaultId = previous;
+      problem(e);
+    }
+  }
+
+  Future<void> agent(Data data, String? id) =>
+      home.collection('agents').doc(id).set(data);
+  Future<void> removeAgent(String id) =>
+      home.collection('agents').doc(id).delete();
+  void select(String id) {
+    if (sending) return;
+    if (currentId != null && id != selectedId) newChat();
+    selectedId = id;
+    clear();
+  }
+
+  void newChat() {
+    if (sending) return;
+    currentId = null;
+    turns = [];
+    selectedId = null;
+    clear();
+  }
+
+  void open(Data chat) {
+    if (sending) return;
+    currentId = chat['id'];
+    selectedId = chat['choice'];
+    turns = List<Data>.from(chat['messages']);
+    clear();
+  }
+
+  Future<void> _save(Data c) async {
+    final id = c['id'];
+    final local = c['local'] == true;
+    if (local) {
+      await saveLocal(history: [c, ...localChats.where((x) => x['id'] != id)]);
+    } else {
+      final body = Data.from(c)
+        ..remove('id')
+        ..remove('local');
+      if (utf8.encode(jsonEncode(body)).length > 830000) {
+        throw const OakError('This conversation is full. Start a new chat.');
+      }
+      await home
+          .collection('chats')
+          .doc(id)
+          .set(body)
+          .timeout(const Duration(seconds: 18));
+    }
+  }
+
+  Future<void> change(Data chat, Data? patch) async {
+    if (sending) return;
+    try {
+      if (patch != null) {
+        await _save({...chat, ...patch});
+        if (chat['local'] == true && patch['local'] == false) {
+          await saveLocal(
+            history: localChats.where((x) => x['id'] != chat['id']).toList(),
+          );
+        }
+      } else {
+        if (currentId == chat['id']) newChat();
+        if (chat['local'] == true) {
+          await saveLocal(
+            history: localChats.where((x) => x['id'] != chat['id']).toList(),
+          );
+        } else {
+          await home.collection('chats').doc(chat['id']).delete();
+        }
+      }
+      update();
+    } catch (e) {
+      problem(e);
+    }
+  }
+
+  void stop() {
+    _cancelled = true;
+    gateway.stop();
+  }
+
+  Future<void> retry() async {
+    if (sending || turns.isEmpty) return;
+    final pos = turns.lastIndexWhere((m) => m['role'] == 'user');
+    if (pos < 0 || selected == null) return;
+    await send(turns[pos]['text'], retryFrom: pos);
+  }
+
+  Future<void> send(String text, {int? retryFrom}) async {
+    final active = selected;
+    text = text.trim();
+    if (text.isEmpty || sending || active == null) return;
+    final previous = turns;
+    final next = <Data>[
+      ...turns.take(retryFrom ?? turns.length),
+      {'role': 'user', 'text': text},
+    ];
+    final local = device.where((c) => c['id'] == active.connection).firstOrNull;
+    if (active.isLocal && local == null && active.connection != 'owner-lm') {
+      problem(const OakError('Reconnect this device to the original model.'));
+      return;
+    }
+    if (next.length > 79 ||
+        utf8.encode(text).length > 48000 ||
+        (local == null &&
+            utf8
+                    .encode(
+                      jsonEncode({
+                        'connectionId': active.connection,
+                        'model': active.model,
+                        'messages': [
+                          for (final m in next)
+                            {'role': m['role'], 'content': m['text']},
+                        ],
+                        'instructions': active.instructions,
+                      }),
+                    )
+                    .length >
+                319900)) {
+      error = 'Start a new conversation or send a shorter message.';
+      update();
+      return;
+    }
+    _cancelled = false;
+    sending = true;
+    error = null;
+    final chat = <String, dynamic>{
+      'id': home.collection('chats').doc().id,
+      'local': localOnly,
+      'pinned': false,
+      'archived': false,
+      'title': String.fromCharCodes(
+        text.replaceAll(RegExp(r'\s+'), ' ').runes.take(62),
+      ),
+      ...?current,
+      'choice': active.id,
+      'updated': DateTime.now().millisecondsSinceEpoch,
+    };
+    currentId = chat['id'];
+    selectedId = active.id;
+    turns = next;
+    update();
+    final reply = <String, dynamic>{
+      'role': 'assistant',
+      'model': active.label,
+      'text': '',
+    };
+    try {
+      if (retryFrom == null) await _save({...chat, 'messages': turns});
+      if (_cancelled || _disposed) return;
+      final context = List<Data>.of(turns);
+      turns = [...turns, reply];
+      update();
+      await for (final delta in gateway.generate(active, context, local)) {
+        if (_cancelled || _disposed) break;
+        reply['text'] += delta;
+        update();
+      }
+      if (reply['text'] == '' && !_cancelled) fail('NO_TEXT');
+    } catch (e) {
+      if (!_cancelled) error = friendly(e);
+    } finally {
+      if (retryFrom != null &&
+          (_cancelled || error != null || reply['text'] == '')) {
+        turns = previous;
+      } else if (reply['text'] == '') {
+        turns.remove(reply);
+      } else if (!_disposed) {
+        try {
+          await _save({...chat, 'messages': turns});
+        } catch (e) {
+          if (retryFrom != null) turns = previous;
+          error = friendly(e);
+        }
+      }
+      sending = false;
+      update();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    stop();
+    for (final s in subscriptions) {
+      s.cancel();
+    }
+    super.dispose();
+  }
+}

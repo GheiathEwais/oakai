@@ -2,7 +2,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'account.dart';
+import 'chat.dart';
 import 'firebase_options.dart';
 import 'sign_in.dart';
 
@@ -90,7 +90,7 @@ class _SessionState extends State<_Session> {
       final user = snapshot.data;
       return user == null
           ? const SignInScreen()
-          : AccountScreen(key: ValueKey(user.uid), user: user);
+          : ChatView(key: ValueKey(user.uid), user: user);
     },
   );
 }
