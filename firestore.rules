@@ -1,0 +1,24 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+    function validProfile() {
+      let data = request.resource.data;
+      return data.keys().hasOnly(['displayName', 'updatedAt', 'avatarVersion'])
+        && data.keys().hasAll(['displayName', 'updatedAt'])
+        && data.displayName is string
+        && data.displayName.size() > 0
+        && data.displayName.size() <= 60
+        && data.updatedAt == request.time
+        && (!('avatarVersion' in data)
+            || (data.avatarVersion is int && data.avatarVersion >= 0));
+    }
+    match /users/{uid} {
+      allow get, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid) && validProfile();
+    }
+    // All other paths, including server-managed provider secrets, stay private.
+  }
+}

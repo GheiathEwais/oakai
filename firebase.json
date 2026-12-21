@@ -1,0 +1,28 @@
+{
+  "firestore": {
+    "rules": "firestore.rules"
+  },
+  "storage": {
+    "rules": "storage.rules"
+  },
+  "flutter": {
+    "platforms": {
+      "android": {
+        "default": {
+          "projectId": "oakai-app",
+          "appId": "1:462855327103:android:8d26dc64211db24e2bde4a",
+          "fileOutput": "android/app/google-services.json"
+        }
+      },
+      "dart": {
+        "lib/firebase_options.dart": {
+          "projectId": "oakai-app",
+          "configurations": {
+            "android": "1:462855327103:android:8d26dc64211db24e2bde4a",
+            "web": "1:462855327103:web:6d78b3fb5b40e3512bde4a"
+          }
+        }
+      }
+    }
+  }
+}
