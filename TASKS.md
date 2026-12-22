@@ -50,7 +50,15 @@ Updated 2026-12-21 19:15 MST. This is the task ledger for reaching parity with t
 
 ## Group B — provider capabilities (keys now set up for OpenAI, Gemini, Anthropic and Bedrock)
 
-The gateway now classifies each provider's live model list by capability (server/catalog.mjs) and picks a model per task from the documented recommendations, preferring the chat's own connection and falling back to any other connection that offers the task. Nothing is pinned in code: new or retired models change the pick on the next sync. Settings › AI › Tools shows the current picks. Current picks: OpenAI image gpt-image-2.6-flare, speech gpt-4o-mini-tts (shuts down 2027-01-06, then Gemini takes over automatically), transcription gpt-transcribe, live gpt-realtime-2.1-mini; Gemini image gemini-nano-banana-2.1, speech gemini-3.8-flash-tts, live gemini-3.8-live, video gemini-omni-1.2-flash, music lyria-3.5. Anthropic offers chat and vision only. Bedrock us-east-1 has only Stability image-editing tools and Nova Sonic (bidirectional, likely needs IAM credentials rather than the API key); text-to-image and video are us-west-2 only and video needs S3.
+The gateway classifies each provider's live model list by capability (server/catalog.mjs) and picks a model per task from the documented recommendations. **Updated 2026-12-21 20:30:** Tools now ONLY come from the same provider type as the current chat connection—no silent fallback to other providers. If you're chatting with Anthropic and ask for an image, you get a clear error (Anthropic has no image API) instead of silently using Gemini. Users can set explicit overrides per capability in Settings > AI > Tools to always use a specific connection regardless of which provider the chat uses.
+
+**Provider capabilities (from their official docs):**
+- **OpenAI:** Chat, vision, images (gpt-image-*), speech (gpt-4o-mini-tts, retiring 2027-01-06), transcription (gpt-transcribe), realtime voice (gpt-realtime-*)
+- **Gemini:** Chat, vision, images (Nano Banana 2.1), speech (3.8 Flash TTS), live voice (3.8 Live), video (Omni 1.2 Flash), music (Lyria 3.5)
+- **Anthropic:** Chat and vision only—no image generation, speech, live voice, or video APIs. Web search via server tool.
+- **Bedrock us-east-1:** Chat, vision; Stability image-editing tools and Nova Sonic (bidirectional, likely needs IAM); text-to-image and video are us-west-2 only and video needs S3.
+
+Current picks: OpenAI image gpt-image-2.6-flare, speech gpt-4o-mini-tts, transcription gpt-transcribe, live gpt-realtime-2.1-mini; Gemini image gemini-nano-banana-2.1, speech gemini-3.8-flash-tts, live gemini-3.8-live, video gemini-omni-1.2-flash, music lyria-3.5.
 
 | ID | Task | Screens | State | Needs |
 | --- | --- | --- | --- | --- |

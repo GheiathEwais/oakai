@@ -97,14 +97,46 @@ class _AiSettingsState extends _SettingsState<AiSettings> {
     }
   }
 
-  /// Models the gateway picks per task from each provider's live catalog,
-  /// preferring the chat's own connection.
+  /// Models the gateway picks per task from each provider's live catalog.
+  /// Tools use the same provider as your chat by default; tap to override.
   Widget _tools(BuildContext context) {
+    // Connections that have media tools (OpenAI and Gemini only).
+    final mediaConnections = controller.connections
+        .where((c) => c['type'] == 'openai' || c['type'] == 'gemini')
+        .toList();
+
     String describe(String kind, {bool ready = true}) {
       final t = controller.tool(kind);
-      if (t == null) return 'Not available from your connections';
-      final base = '${t.model} · ${t.connection['name']}';
-      return ready ? base : '$base · Oakai support in progress';
+      if (t == null) return 'Not available';
+      final override = controller.toolOverrides[kind] as String?;
+      final base = '${t.model} \u00b7 ${t.connection["name"]}';
+      final suffix = override != null ? ' (Override)' : '';
+      return ready ? '$base$suffix' : '$base \u00b7 Oakai support in progress$suffix';
+    }
+
+    Future<void> pickOverride(String kind, String title) async {
+      final currentOverride = controller.toolOverrides[kind] as String?;
+      final options = [
+        const _Option<String?>(null, 'Use chat provider', 'Default behavior', Icons.sync_rounded),
+        for (final c in mediaConnections)
+          if ((c['tools'] as Map?)?[kind] is String)
+            _Option<String?>(
+              c['id'] as String,
+              c['name'] as String,
+              '${_provider(c["type"] as String)} \u00b7 ${(c["tools"] as Map)[kind]}',
+              _icon(c['type'] as String),
+            ),
+      ];
+      if (options.length < 2) return; // No connections support this tool.
+      final picked = await _choose<String?>(
+        context,
+        title: title,
+        selected: currentOverride,
+        options: options,
+      );
+      if (mounted && picked != currentOverride) {
+        await run(() => controller.setToolOverride(kind, picked));
+      }
     }
 
     final speech = controller.tool('speech');
@@ -138,12 +170,14 @@ class _AiSettingsState extends _SettingsState<AiSettings> {
         : voices.firstOrNull;
     return _Section(
       title: 'Tools',
-      note: 'Oakai chooses these from your providers’ current model lists, so new models are picked up when you sync. Natural voice sends reply text to the provider shown.',
+      note: 'Tools use the same provider as your chat by default. Tap to always use a specific connection instead. Only OpenAI and Gemini have image and speech APIs; Anthropic and Bedrock are chat only.',
       children: [
         _Row(
           title: 'Create images',
           icon: Icons.brush_outlined,
           detail: describe('image'),
+          trailing: mediaConnections.isNotEmpty ? const Icon(Icons.unfold_more_rounded) : null,
+          onTap: mediaConnections.isEmpty ? null : () => pickOverride('image', 'Image connection'),
         ),
         _Switch(
           title: 'Natural voice for Read aloud',
@@ -152,10 +186,17 @@ class _AiSettingsState extends _SettingsState<AiSettings> {
               ? null
               : (value) => controller.setVoice(natural: value),
         ),
-        if (speech != null && controller.naturalVoice)
+        if (speech != null && controller.naturalVoice) ...[
+          _Row(
+            title: 'Speech connection',
+            icon: Icons.record_voice_over_outlined,
+            detail: describe('speech'),
+            trailing: const Icon(Icons.unfold_more_rounded),
+            onTap: () => pickOverride('speech', 'Speech connection'),
+          ),
           _Row(
             title: 'Voice',
-            icon: Icons.record_voice_over_outlined,
+            icon: Icons.mic_outlined,
             detail: '$voice · ${speech.model}',
             trailing: const Icon(Icons.unfold_more_rounded),
             onTap: () async {
@@ -181,6 +222,7 @@ class _AiSettingsState extends _SettingsState<AiSettings> {
               if (picked != null) await controller.setVoice(name: picked);
             },
           ),
+        ],
         _Row(
           title: 'Live voice',
           icon: Icons.graphic_eq_rounded,
@@ -450,7 +492,7 @@ class _ConnectionEditorState extends _SettingsState<_ConnectionEditor> {
           controller: _token,
           note: _local
               ? 'This connection stays on this device. Oakai contacts the server directly. ${editing ? "Re-enter your token if you change the URL." : ""}'
-              : 'Oakai’s server sends requests to this provider. The connection syncs across your devices. ${editing && _bedrock ? "Re-enter your key if you change regions." : ""}',
+              : "Oakai's server sends requests to this provider. The connection syncs across your devices. ${editing && _bedrock ? 'Re-enter your key if you change regions.' : ''}",
         ),
         if (_bedrock)
           _Section(
@@ -494,7 +536,7 @@ class _ConnectionModelsState extends _SettingsState<_ConnectionModels> {
     if (await _confirm(
           context,
           'Remove connection?',
-          'Remove “${connection['name']}” and its models from Oakai?'
+          'Remove "${connection['name']}" and its models from Oakai?'
               '${affected.isEmpty ? '' : '\n\nThese agents will need another model to work again.\n$affected'}',
           'Remove',
         ) &&

@@ -259,16 +259,38 @@ class Session extends ChangeNotifier {
     }
   }
 
+  /// Tool overrides: explicit connection IDs per capability (image, speech, etc.)
+  Data toolOverrides = {};
+
   Future<void> reload() async {
     try {
       final obj = await gateway
           .api('connections')
           .timeout(const Duration(seconds: 10));
       cloud = List<Data>.from(obj['connections']);
+      toolOverrides = Data.from(obj['toolOverrides'] ?? {});
       gatewayError = null;
     } catch (e) {
       gatewayError = e is OakError ? e.message : 'PC gateway unavailable. Direct LM Studio and on-device models work independently.';
       throw OakError(gatewayError!);
+    } finally {
+      update();
+    }
+  }
+
+  /// Sets or clears an explicit override for a tool capability.
+  Future<void> setToolOverride(String kind, String? connectionId) async {
+    final previous = toolOverrides[kind];
+    toolOverrides = {...toolOverrides, if (connectionId != null) kind: connectionId};
+    if (connectionId == null) toolOverrides.remove(kind);
+    update();
+    try {
+      final result = await gateway.api('tool-overrides', {kind: connectionId});
+      toolOverrides = Data.from(result['toolOverrides'] ?? {});
+    } catch (e) {
+      toolOverrides = {...toolOverrides, if (previous != null) kind: previous};
+      if (previous == null) toolOverrides.remove(kind);
+      rethrow;
     } finally {
       update();
     }
@@ -561,14 +583,39 @@ class Session extends ChangeNotifier {
   }
 
   /// The connection and model the gateway would use for a media [kind]
-  /// (image, speech, ...): the current chat's connection first.
+  /// (image, speech, ...). Tools ONLY come from:
+  /// 1. An explicit override connection (if set), or
+  /// 2. The same provider type as the current chat's connection.
+  /// No silent fallback to other providers.
   ({Data connection, String model})? tool(String kind) {
+    // Check for explicit override first.
+    final overrideId = toolOverrides[kind] as String?;
+    if (overrideId != null && overrideId.isNotEmpty) {
+      final override = connections.where((c) => c['id'] == overrideId).firstOrNull;
+      if (override != null) {
+        final model = (override['tools'] as Map?)?[kind];
+        if (model is String) return (connection: override, model: model);
+      }
+      // Override set but connection not found or doesn't have tool - no fallback.
+      return null;
+    }
+
+    // Find the preferred connection's type to restrict to same provider.
     final preferred = selected?.connection;
-    final ordered = [
-      ...connections.where((c) => c['id'] == preferred),
-      ...connections.where((c) => c['id'] != preferred),
-    ];
-    for (final c in ordered) {
+    final preferredConn = connections.where((c) => c['id'] == preferred).firstOrNull;
+    final preferredType = preferredConn?['type'] as String?;
+
+    // Only look at connections of the SAME type (openai/gemini only have media tools).
+    // Anthropic and Bedrock don't have image/speech APIs.
+    final candidates = connections.where((c) {
+      final type = c['type'] as String?;
+      if (type != 'openai' && type != 'gemini') return false;
+      if (preferredType != null && type != preferredType) return false;
+      return true;
+    }).toList();
+    candidates.sort((a, b) => (b['id'] == preferred ? 1 : 0) - (a['id'] == preferred ? 1 : 0));
+
+    for (final c in candidates) {
       final model = (c['tools'] as Map?)?[kind];
       if (model is String) return (connection: c, model: model);
     }

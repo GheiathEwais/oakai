@@ -69,13 +69,43 @@ async function describe(config,signal) {
   if(config.managed)ownerCache.set(config.id,result);
   return result;
 }
-// Picks the connection and model for a media task: the chat's own
-// connection first, then any other connection the user has that offers it.
-async function toolFor(uid,kind,preferId,signal){
+// Picks the connection and model for a media task. Tools ONLY come from
+// the same provider type as the preferred connection (the chat's connection),
+// or from an explicit override. No silent fallback to other providers.
+async function toolFor(uid,kind,preferId,overrideId,signal){
   const managedList=managed(uid);
   const snap=await vault(uid).get();
-  const candidates=[...managedList.map(c=>c.id),...snap.docs.map(d=>d.id)];
+  const allConfigs=new Map();
+  for(const c of managedList)allConfigs.set(c.id,c);
+  for(const d of snap.docs)allConfigs.set(d.id,{...d.data(),id:d.id});
+
+  // If there's an explicit override for this tool kind, use only that connection.
+  if(overrideId && allConfigs.has(overrideId)){
+    const config=await lookup(uid,overrideId).catch(()=>null);
+    if(config&&['openai','gemini'].includes(config.type)){
+      let meta=config.managed?ownerCache.get(config.id):config;
+      if(!meta?.tools){
+        meta=await describe(config,signal).catch(()=>null);
+        if(meta&&!config.managed)await vault(uid).doc(overrideId).update({models:meta.models,tools:meta.tools});
+      }
+      if(meta?.tools?.[kind])return {config,model:meta.tools[kind]};
+    }
+    check(false,'NO_TOOL');
+  }
+
+  // Find the preferred connection's type to restrict tool search to same provider.
+  const preferredConfig=preferId?await lookup(uid,preferId).catch(()=>null):null;
+  const preferredType=preferredConfig?.type;
+
+  // Only look at connections of the SAME provider type as the chat's connection.
+  // Anthropic and Bedrock don't have image/speech APIs, so they get NO_TOOL.
+  const candidates=[...allConfigs.keys()].filter(id=>{
+    const c=allConfigs.get(id);
+    const type=c.type||(c.box?'vault':null);
+    return ['openai','gemini'].includes(type)&&(!preferredType||type===preferredType);
+  });
   candidates.sort((a,b)=>(b===preferId)-(a===preferId));
+
   for(const id of candidates){
     const config=await lookup(uid,id).catch(()=>null);
     if(!config||!['openai','gemini'].includes(config.type))continue;
@@ -89,11 +119,17 @@ async function toolFor(uid,kind,preferId,signal){
   check(false,'NO_TOOL');
 }
 const OPENAI_IMAGE_PRICE={text:5,image:8,output:30}; // micro-USD per token
+// Read user's tool overrides from Firestore settings.
+async function getToolOverrides(uid){
+  const snap=await db.collection('users').doc(uid).collection('settings').doc('ai').get();
+  return snap.data()?.toolOverrides||{};
+}
 async function image(uid,body,signal,res){
   const {connectionId,prompt,images:sources,shape='square'}=body;
   check(typeof prompt==='string'&&prompt.trim().length>0&&prompt.length<=4000&&Object.hasOwn(SHAPES,shape));
   const images=parseImages(sources);
-  const {config,model}=await toolFor(uid,'image',connectionId,signal);
+  const overrides=await getToolOverrides(uid);
+  const {config,model}=await toolFor(uid,'image',connectionId,overrides.image,signal);
   const settle=reserveCloud(config,config.type==='openai'?250000:150000);
   const result=await generateImage(config,model,{prompt,images,shape},signal);
   const u=result.usage;
@@ -110,7 +146,8 @@ async function speech(uid,body,signal,res){
   const {connectionId,text,voice}=body;
   check(typeof text==='string'&&text.trim().length>0&&text.length<=MAX_SPEECH_CHARS);
   check(voice==null||typeof voice==='string'&&voice.length<=40);
-  const {config,model}=await toolFor(uid,'speech',connectionId,signal);
+  const overrides=await getToolOverrides(uid);
+  const {config,model}=await toolFor(uid,'speech',connectionId,overrides.speech,signal);
   // About 25 micro-USD per character bounds both providers' speech output.
   const settle=reserveCloud(config,Math.max(1000,25*text.length));
   const out=await synthesizeSpeech(config,model,{text,voice},signal);
@@ -181,12 +218,15 @@ async function api(req,res,path,signal) {
   check(verified?.uid,'AUTH');
   const uid=verified.uid;
   if(path==='/api/connections'&&req.method==='GET') {
-    const [snap,local]=await Promise.all([
-      vault(uid).get(),Promise.all(managed(uid).map(async c=>{
+    const [snap,local,overrides]=await Promise.all([
+      vault(uid).get(),
+      Promise.all(managed(uid).map(async c=>{
         try{return ownerCache.get(c.id)||await describe(c,AbortSignal.any([signal,AbortSignal.timeout(12000)]))}
         catch{return clean(c)}
-      }))]);
-    return reply(res,200,{connections:[...local,...snap.docs.map(d=>clean(d.data()))]});
+      })),
+      getToolOverrides(uid)
+    ]);
+    return reply(res,200,{connections:[...local,...snap.docs.map(d=>clean(d.data()))],toolOverrides:overrides});
   }
   check(req.method==='POST','NOT_FOUND');
   const data=await readBody(req,['/api/chat','/api/image'].includes(path)?MAX_BODY_BYTES:320000);
@@ -220,6 +260,31 @@ async function api(req,res,path,signal) {
     const meta=await describe(config,signal);
     await vault(uid).doc(id).set({...meta,box:seal(token,uid+'/'+id)});
     return reply(res,200,meta);
+  }
+  if(path==='/api/tool-overrides') {
+    // Save explicit tool connection overrides: {image:'conn-id',speech:'conn-id',...}
+    const overrides={};
+    for(const kind of ['image','speech','live','video']){
+      const id=data[kind];
+      if(id===null)continue; // null clears the override
+      if(id===undefined)continue; // undefined keeps existing
+      if(typeof id!=='string'||id.length>64)check(false,'BAD_REQUEST');
+      if(id.length>0){
+        // Validate the connection exists and supports media tools
+        const config=await lookup(uid,id).catch(()=>null);
+        check(config&&['openai','gemini'].includes(config.type),'NO_CONNECTION');
+      }
+      overrides[kind]=id||null; // empty string also clears
+    }
+    const ref=db.collection('users').doc(uid).collection('settings').doc('ai');
+    const current=(await ref.get()).data()?.toolOverrides||{};
+    const next={...current};
+    for(const [k,v] of Object.entries(overrides)){
+      if(v===null)delete next[k];
+      else next[k]=v;
+    }
+    await ref.set({toolOverrides:next},{merge:true});
+    return reply(res,200,{toolOverrides:next});
   }
   reply(res,404,{error:'NOT_FOUND'});
 }

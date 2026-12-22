@@ -58,7 +58,7 @@ Never fail(Object? code) => throw OakError(switch (code) {
   'STREAM_LOST' => 'The response was interrupted. Check your connection.',
   'NO_TEXT' =>
     'The model returned no text. Try a shorter prompt or another model.',
-  'NO_TOOL' => 'None of your connections can do this yet. Add an OpenAI or Gemini connection in Settings › AI.',
+  'NO_TOOL' => "Your current chat provider doesn't support this. Only OpenAI and Gemini have image and speech APIs. Set an override in Settings > AI > Tools, or switch to a different provider.",
   'NO_IMAGE' =>
     'The image model returned no picture. Try rewording the request.',
   'IMAGE_REFUSED' =>
