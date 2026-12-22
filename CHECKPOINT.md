@@ -1,6 +1,6 @@
 # Oakai checkpoint
 
-Updated 2026-12-21 at 10:23 MST. Verified application commit de139a9. This is the status ledger for the six project-plan steps. The development build works on the Android emulator and in Chrome. A production release remains unapproved. Engineering owns implementation and checks. The owner controls external credentials, device access and any spending or deployment changes.
+Updated 2026-12-21 at 17:20 MST. Application commit a837d6d (0.2.0+2); its new chat journeys are verified on the Android emulator only, not yet in Chrome. This is the status ledger for the six project-plan steps. The development build works on the Android emulator and in Chrome. A production release remains unapproved. Engineering owns implementation and checks. The owner controls external credentials, device access and any spending or deployment changes.
 
 | ID | State | Verified evidence | Remaining gate |
 | --- | --- | --- | --- |
