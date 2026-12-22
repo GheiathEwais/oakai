@@ -125,13 +125,14 @@ async function getToolOverrides(uid){
   return snap.data()?.toolOverrides||{};
 }
 async function image(uid,body,signal,res){
-  const {connectionId,prompt,images:sources,shape='square'}=body;
+  const {connectionId,prompt,images:sources,shape='square',style}=body;
   check(typeof prompt==='string'&&prompt.trim().length>0&&prompt.length<=4000&&Object.hasOwn(SHAPES,shape));
   const images=parseImages(sources);
   const overrides=await getToolOverrides(uid);
   const {config,model}=await toolFor(uid,'image',connectionId,overrides.image,signal);
   const settle=reserveCloud(config,config.type==='openai'?250000:150000);
-  const result=await generateImage(config,model,{prompt,images,shape},signal);
+  const styledPrompt=style&&style!=='auto'?`Style: ${style}. ${prompt}`:prompt;
+  const result=await generateImage(config,model,{prompt:styledPrompt,images,shape},signal);
   const u=result.usage;
   if(config.type==='openai'&&u){
     const d=u.input_tokens_details||{};

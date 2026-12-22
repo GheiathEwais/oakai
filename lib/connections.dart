@@ -170,6 +170,7 @@ class Gateway {
     required String prompt,
     List<Data> images = const [],
     String shape = 'square',
+    String style = 'auto',
   }) async {
     final client = http.Client();
     _active = client;
@@ -181,6 +182,7 @@ class Gateway {
               'prompt': prompt,
               if (images.isNotEmpty) 'images': images,
               'shape': shape,
+              if (style != 'auto') 'style': style,
             }),
           )
           .timeout(const Duration(seconds: 170));

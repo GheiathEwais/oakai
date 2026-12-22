@@ -31,6 +31,8 @@ class VoiceController extends ChangeNotifier {
   late final _tts = FlutterTts();
   AudioPlayer? _player;
   StreamSubscription<void>? _done;
+  StreamSubscription<Duration>? _positionSub;
+  StreamSubscription<Duration>? _durationSub;
   Completer<void>? _clip;
 
   /// Provider speech for one chunk of text, or null to use the device voice.
@@ -39,10 +41,23 @@ class VoiceController extends ChangeNotifier {
   TextEditingController? _target;
   String _prefix = '', _expected = '';
   bool _speaking = false;
+  bool _paused = false;
+  Duration _position = Duration.zero;
+  Duration _duration = Duration.zero;
+  double _speed = 1.0;
+  bool _usingNatural = false;
   int _epoch = 0;
   Timer? _timeout;
   bool get listening => _target != null;
   bool get speaking => _speaking;
+  bool get paused => _paused;
+  Duration get position => _position;
+  Duration get duration => _duration;
+  double get speed => _speed;
+  bool get usingNatural => _usingNatural;
+  double get progress => _duration.inMilliseconds > 0
+      ? (_position.inMilliseconds / _duration.inMilliseconds).clamp(0.0, 1.0)
+      : 0.0;
 
   bool _current(int epoch) => _epoch == epoch && _onError != null;
 
@@ -60,6 +75,13 @@ class VoiceController extends ChangeNotifier {
     _target = null;
     _prefix = _expected = '';
     _speaking = false;
+    _paused = false;
+    _position = Duration.zero;
+    _duration = Duration.zero;
+    _usingNatural = false;
+    unawaited(_positionSub?.cancel());
+    unawaited(_durationSub?.cancel());
+    _positionSub = _durationSub = null;
     // The speech plug-in is a singleton across sign-outs.
     if (mic) {
       _speech.errorListener = null;
@@ -84,8 +106,56 @@ class VoiceController extends ChangeNotifier {
       if (audio) await _tts.stop();
     } catch (_) {
       _onError?.call(
-        'Couldn’t stop voice. Check your device’s audio controls.',
+        "Couldn’t stop voice. Check your device’s audio controls.",
       );
+    }
+  }
+
+  Future<void> pause() async {
+    if (!speaking || _paused) return;
+    _paused = true;
+    notifyListeners();
+    if (_usingNatural) {
+      await _player?.pause();
+    } else {
+      await _tts.pause();
+    }
+  }
+
+  Future<void> resume() async {
+    if (!speaking || !_paused) return;
+    _paused = false;
+    notifyListeners();
+    if (_usingNatural) {
+      await _player?.resume();
+    }
+  }
+
+  Future<void> seek(Duration target) async {
+    if (!speaking || !_usingNatural) return;
+    final clamped = Duration(
+      milliseconds: target.inMilliseconds.clamp(0, _duration.inMilliseconds),
+    );
+    await _player?.seek(clamped);
+    _position = clamped;
+    notifyListeners();
+  }
+
+  void skipForward([Duration amount = const Duration(seconds: 10)]) {
+    seek(_position + amount);
+  }
+
+  void skipBackward([Duration amount = const Duration(seconds: 10)]) {
+    seek(_position - amount);
+  }
+
+  Future<void> setSpeed(double rate) async {
+    _speed = rate.clamp(0.5, 2.0);
+    notifyListeners();
+    if (_usingNatural) {
+      await _player?.setPlaybackRate(_speed);
+    } else {
+      await _tts.setSpeechRate(_speed);
     }
   }
 
@@ -210,6 +280,8 @@ class VoiceController extends ChangeNotifier {
         );
       }
     }
+    _usingNatural = false;
+    await _tts.setSpeechRate(_speed);
     _tts.setErrorHandler((_) => _error(epoch, _audioUnavailable));
     _tts.setCancelHandler(() {
       if (_current(epoch)) unawaited(stop());
@@ -242,6 +314,20 @@ class VoiceController extends ChangeNotifier {
     List<String> parts,
   ) async {
     final player = _player ??= AudioPlayer();
+    _usingNatural = true;
+    await player.setPlaybackRate(_speed);
+    unawaited(_positionSub?.cancel());
+    unawaited(_durationSub?.cancel());
+    _positionSub = player.onPositionChanged.listen((pos) {
+      if (!_current(epoch)) return;
+      _position = pos;
+      notifyListeners();
+    });
+    _durationSub = player.onDurationChanged.listen((dur) {
+      if (!_current(epoch)) return;
+      _duration = dur;
+      notifyListeners();
+    });
     var next = voice(parts.first);
     for (var i = 0; i < parts.length; i++) {
       final clip = await next;
@@ -296,8 +382,159 @@ class VoiceController extends ChangeNotifier {
     _lifecycle.dispose();
     unawaited(stop());
     unawaited(_done?.cancel());
+    unawaited(_positionSub?.cancel());
+    unawaited(_durationSub?.cancel());
     unawaited(_player?.dispose());
     super.dispose();
+  }
+}
+
+/// Playback bar for read-aloud with pause, seek, and speed controls.
+class ReadAloudBar extends StatelessWidget {
+  const ReadAloudBar({super.key, required this.voice});
+  final VoiceController voice;
+
+  static const _speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+
+  String _formatDuration(Duration d) {
+    final minutes = d.inMinutes;
+    final seconds = d.inSeconds % 60;
+    return '$minutes:${seconds.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return ListenableBuilder(
+      listenable: voice,
+      builder: (context, _) {
+        if (!voice.speaking) return const SizedBox.shrink();
+        final canSeek = voice.usingNatural && voice.duration.inMilliseconds > 0;
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: colors.surfaceContainerHigh,
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (canSeek)
+                SliderTheme(
+                  data: SliderThemeData(
+                    trackHeight: 4,
+                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                    overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+                    activeTrackColor: _blue,
+                    inactiveTrackColor: colors.outlineVariant,
+                    thumbColor: _blue,
+                  ),
+                  child: Slider(
+                    value: voice.progress,
+                    onChanged: (v) {
+                      final target = Duration(
+                        milliseconds: (v * voice.duration.inMilliseconds).round(),
+                      );
+                      voice.seek(target);
+                    },
+                  ),
+                ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  if (canSeek) ...[
+                    Text(
+                      _formatDuration(voice.position),
+                      style: TextStyle(
+                        color: colors.onSurfaceVariant,
+                        fontSize: 12,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    Text(
+                      ' / ${_formatDuration(voice.duration)}',
+                      style: TextStyle(
+                        color: colors.outline,
+                        fontSize: 12,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    IconButton(
+                      tooltip: 'Back 10 seconds',
+                      icon: const Icon(Icons.replay_10_rounded, size: 22),
+                      onPressed: voice.skipBackward,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ],
+                  IconButton.filled(
+                    tooltip: voice.paused ? 'Resume' : 'Pause',
+                    style: IconButton.styleFrom(
+                      backgroundColor: _blue,
+                      foregroundColor: Colors.white,
+                    ),
+                    icon: Icon(
+                      voice.paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+                      size: 24,
+                    ),
+                    onPressed: voice.paused ? voice.resume : voice.pause,
+                  ),
+                  if (canSeek)
+                    IconButton(
+                      tooltip: 'Forward 10 seconds',
+                      icon: const Icon(Icons.forward_10_rounded, size: 22),
+                      onPressed: voice.skipForward,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  const SizedBox(width: 8),
+                  PopupMenuButton<double>(
+                    tooltip: 'Playback speed',
+                    initialValue: voice.speed,
+                    onSelected: voice.setSpeed,
+                    itemBuilder: (_) => [
+                      for (final s in _speeds)
+                        PopupMenuItem(
+                          value: s,
+                          child: Text(
+                            '${s}x',
+                            style: TextStyle(
+                              fontWeight: s == voice.speed
+                                  ? FontWeight.w600
+                                  : FontWeight.normal,
+                            ),
+                          ),
+                        ),
+                    ],
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: colors.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        '${voice.speed}x',
+                        style: TextStyle(
+                          color: colors.onSurface,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton(
+                    tooltip: 'Stop reading',
+                    icon: Icon(Icons.close_rounded, color: colors.onSurfaceVariant),
+                    onPressed: voice.stop,
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
   }
 }
 

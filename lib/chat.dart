@@ -25,6 +25,7 @@ import 'document.dart';
 import 'find_in_chat.dart';
 import 'image_intent.dart';
 import 'image_turn.dart';
+import 'image_create.dart';
 import 'pdf_text.dart';
 import 'chat_images.dart';
 
@@ -772,8 +773,21 @@ class _ChatViewState extends State<ChatView>
             'Add an OpenAI or Gemini connection in Settings › AI to create images.',
           );
         } else {
-          setState(() => imageMode = true);
-          focus.requestFocus();
+          await showModalBottomSheet<void>(
+            context: context,
+            isScrollControlled: true,
+            backgroundColor: Colors.transparent,
+            builder: (_) => ImageCreateSheet(
+              onSelect: (prompt, style, aspect) {
+                unawaited(voice.stop());
+                final photos = List<Data>.of(pictures);
+                pictures.clear();
+                unawaited(
+                  s.createImage(prompt, pictures: photos, style: style, shape: aspect),
+                );
+              },
+            ),
+          );
         }
       case 'Library':
         await search(library: true);
@@ -1495,7 +1509,12 @@ class _ChatViewState extends State<ChatView>
             }
           },
         ),
-        if (!last || !s.sending)
+        if (!last || !s.sending) ...[
+          if (voice.speaking)
+            Padding(
+              padding: const EdgeInsets.only(top: 12, bottom: 4),
+              child: ReadAloudBar(voice: voice),
+            ),
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 12),
             child: Wrap(
@@ -1509,16 +1528,13 @@ class _ChatViewState extends State<ChatView>
                   },
                   size: 34,
                 ),
-                chatButton(
-                  voice.speaking ? 'Stop reading' : 'Read aloud',
-                  Icon(
-                    voice.speaking ? C.stop_fill : C.speaker_2,
-                    color: muted,
-                    size: 18,
+                if (!voice.speaking)
+                  chatButton(
+                    'Read aloud',
+                    Icon(C.speaker_2, color: muted, size: 18),
+                    () => useVoice(read: text),
+                    size: 34,
                   ),
-                  () => useVoice(read: text),
-                  size: 34,
-                ),
                 if (!s.temporary && s.current != null)
                   for (final vote in [1, -1])
                     chatButton(
@@ -1594,6 +1610,7 @@ class _ChatViewState extends State<ChatView>
               ],
             ),
           ),
+        ],
         const SizedBox(height: 12),
       ],
     );

@@ -628,6 +628,7 @@ class Session extends ChangeNotifier {
     String text, {
     List<Data> pictures = const [],
     String shape = 'square',
+    String style = 'auto',
   }) async {
     text = text.trim();
     final route = tool('image');
@@ -704,6 +705,7 @@ class Session extends ChangeNotifier {
         prompt: text,
         images: sources,
         shape: shape,
+        style: style,
       );
       if (_cancelled || _disposed) return;
       final made = (result['images'] as List).cast<Data>().first;
