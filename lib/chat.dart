@@ -174,7 +174,25 @@ class _ChatViewState extends State<ChatView>
 
   void navigate(Widget page) {
     drawer(false);
-    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+    Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        pageBuilder: (_, animation, __) => page,
+        transitionsBuilder: (_, animation, __, child) {
+          final curved = CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutCubic,
+          );
+          return SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(1, 0),
+              end: Offset.zero,
+            ).animate(curved),
+            child: child,
+          );
+        },
+        transitionDuration: const Duration(milliseconds: 280),
+      ),
+    );
   }
 
   void settings() => navigate(AiSettings(session: s));
@@ -269,6 +287,7 @@ class _ChatViewState extends State<ChatView>
 
   void submit() {
     if (input.text.trim().isEmpty || s.sending) return;
+    HapticFeedback.lightImpact();
     final pending = List<Data>.of(files);
     final photos = List<Data>.of(pictures);
     final text = input.text;
@@ -371,6 +390,9 @@ class _ChatViewState extends State<ChatView>
             );
             return (audio: r.audio, mime: r.mime);
           };
+    // Apply device voice settings for TTS fallback.
+    voice.deviceVoiceName = s.deviceVoiceName;
+    voice.deviceVoiceLocale = s.deviceVoiceLocale;
     if (read != null) {
       await voice.read(read);
     } else if (dictate) {
@@ -1110,7 +1132,7 @@ class _ChatViewState extends State<ChatView>
         child: InkWell(
           borderRadius: BorderRadius.circular(14),
           onTap: s.sending ? null : () => openChat(c),
-          onLongPress: s.sending ? null : () => chatActions(c),
+          onLongPress: s.sending ? null : () => _showChatPreview(c),
           onSecondaryTap: s.sending ? null : () => chatActions(c),
           child: Container(
             padding: EdgeInsets.only(left: pad - 8, right: wide ? 0 : 10),
@@ -1289,7 +1311,117 @@ class _ChatViewState extends State<ChatView>
     );
   }
 
+  Future<void> _showChatPreview(Data c) async {
+    HapticFeedback.mediumImpact();
+    final messages = (c['messages'] as List?)?.cast<Data>() ?? [];
+    final open = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: colors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (ctx) => FractionallySizedBox(
+        heightFactor: .7,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 12, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      c['title'] as String? ?? 'Chat',
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded),
+                    onPressed: () => Navigator.pop(ctx),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: messages.isEmpty
+                  ? Center(
+                      child: Text(
+                        'No messages yet',
+                        style: TextStyle(color: muted),
+                      ),
+                    )
+                  : ListView.builder(
+                      padding: const EdgeInsets.all(16),
+                      itemCount: messages.length,
+                      itemBuilder: (_, i) {
+                        final m = messages[i];
+                        final isUser = m['role'] == 'user';
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              CircleAvatar(
+                                radius: 14,
+                                backgroundColor: isUser
+                                    ? colors.primaryContainer
+                                    : colors.secondaryContainer,
+                                child: Icon(
+                                  isUser ? Icons.person : C.sparkles,
+                                  size: 14,
+                                  color: isUser
+                                      ? colors.onPrimaryContainer
+                                      : colors.onSecondaryContainer,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  (m['text'] as String?)?.trim() ?? '',
+                                  maxLines: 4,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    height: 1.4,
+                                    color: colors.onSurface.withValues(alpha: .85),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+            ),
+            SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text('Open chat'),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (open == true && mounted) openChat(c);
+  }
+
   Future<void> chatActions(Data c) async {
+    HapticFeedback.selectionClick();
     final value = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
@@ -1623,7 +1755,8 @@ class _ChatViewState extends State<ChatView>
       );
     }
     final thinking = m['thinking'] as String?;
-    return Column(
+    final isStreaming = last && s.sending;
+    Widget content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (thinking != null && thinking.isNotEmpty)
@@ -1789,6 +1922,15 @@ class _ChatViewState extends State<ChatView>
         const SizedBox(height: 12),
       ],
     );
+    if (isStreaming && text.length < 100) {
+      return AnimatedOpacity(
+        opacity: 1.0,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOut,
+        child: content,
+      );
+    }
+    return content;
   }
 
   void _showMessageDetails(Data m) {
@@ -2934,21 +3076,29 @@ class _CodeButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 14, color: colors.onSurface.withValues(alpha: .6)),
-          const SizedBox(width: 4),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 12,
-              color: colors.onSurface.withValues(alpha: .6),
-            ),
+    return Semantics(
+      button: true,
+      label: label,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 14, color: colors.onSurface.withValues(alpha: .6)),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: colors.onSurface.withValues(alpha: .6),
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }

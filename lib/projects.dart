@@ -162,89 +162,99 @@ class _ProjectCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return Card(
-      margin: EdgeInsets.zero,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Row(
-            children: [
-              Container(
-                width: 48,
-                height: 48,
-                decoration: BoxDecoration(
-                  color: colors.primaryContainer,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                alignment: Alignment.center,
-                child: Text(emoji, style: const TextStyle(fontSize: 24)),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      name,
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                      ),
+    return Semantics(
+      button: true,
+      label: '$name project, $chatCount chats, $sourceCount sources',
+      child: Card(
+        margin: EdgeInsets.zero,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                ExcludeSemantics(
+                  child: Container(
+                    width: 48,
+                    height: 48,
+                    decoration: BoxDecoration(
+                      color: colors.primaryContainer,
+                      borderRadius: BorderRadius.circular(12),
                     ),
-                    if (description.isNotEmpty) ...[
-                      const SizedBox(height: 4),
+                    alignment: Alignment.center,
+                    child: Text(emoji, style: const TextStyle(fontSize: 24)),
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
                       Text(
-                        description,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: colors.onSurface.withValues(alpha: .6),
+                        name,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
-                    ],
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Icon(
-                          CupertinoIcons.chat_bubble_2,
-                          size: 14,
-                          color: colors.onSurface.withValues(alpha: .4),
-                        ),
-                        const SizedBox(width: 4),
+                      if (description.isNotEmpty) ...[
+                        const SizedBox(height: 4),
                         Text(
-                          '$chatCount',
+                          description,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 12,
-                            color: colors.onSurface.withValues(alpha: .5),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Icon(
-                          Icons.attach_file_rounded,
-                          size: 14,
-                          color: colors.onSurface.withValues(alpha: .4),
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          '$sourceCount',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: colors.onSurface.withValues(alpha: .5),
+                            fontSize: 13,
+                            color: colors.onSurface.withValues(alpha: .6),
                           ),
                         ),
                       ],
-                    ),
-                  ],
+                      const SizedBox(height: 6),
+                      ExcludeSemantics(
+                        child: Row(
+                          children: [
+                            Icon(
+                              CupertinoIcons.chat_bubble_2,
+                              size: 14,
+                              color: colors.onSurface.withValues(alpha: .4),
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              '$chatCount',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: colors.onSurface.withValues(alpha: .5),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Icon(
+                              Icons.attach_file_rounded,
+                              size: 14,
+                              color: colors.onSurface.withValues(alpha: .4),
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              '$sourceCount',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: colors.onSurface.withValues(alpha: .5),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              Icon(
-                Icons.chevron_right_rounded,
-                color: colors.onSurface.withValues(alpha: .3),
-              ),
-            ],
+                ExcludeSemantics(
+                  child: Icon(
+                    Icons.chevron_right_rounded,
+                    color: colors.onSurface.withValues(alpha: .3),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),

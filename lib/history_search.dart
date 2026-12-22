@@ -1,9 +1,12 @@
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
+import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'session.dart';
+import 'notes_editor.dart';
 
-enum _Scope { all, chats, documents }
+enum _Scope { all, chats, documents, notes }
+enum _ItemType { document, note, chat }
 
 class HistorySearch extends StatefulWidget {
   const HistorySearch({
@@ -22,11 +25,23 @@ class HistorySearch extends StatefulWidget {
 }
 
 class _Result {
-  const _Result(this.chat, this.title, this.text, {this.document = false});
+  const _Result(
+    this.chat,
+    this.title,
+    this.text, {
+    this.type = _ItemType.chat,
+    this.updated,
+    this.folderId,
+    this.noteId,
+  });
   final Data? chat;
   final String title;
   final String text;
-  final bool document;
+  final _ItemType type;
+  final int? updated;
+  final String? folderId;
+  final String? noteId;
+  bool get document => type == _ItemType.document;
 }
 
 class _HistorySearchState extends State<HistorySearch> {
@@ -58,6 +73,8 @@ class _HistorySearchState extends State<HistorySearch> {
     _focus.requestFocus();
   }
 
+  String? _currentFolderId;
+
   Iterable<_Result> _files(Data? chat, List messages) sync* {
     for (final message in messages.reversed) {
       if (message is! Map || message['files'] is! List) continue;
@@ -66,9 +83,31 @@ class _HistorySearchState extends State<HistorySearch> {
           if (_match == null ||
               _match!.hasMatch(name) ||
               _match!.hasMatch(text)) {
-            yield _Result(chat, name, text, document: true);
+            yield _Result(chat, name, text, type: _ItemType.document);
           }
         }
+      }
+    }
+  }
+
+  Iterable<_Result> _notes() sync* {
+    for (final note in widget.session.notes) {
+      final title = note['title'] as String? ?? 'Untitled';
+      final content = note['content'] as String? ?? '';
+      final folderId = note['folderId'] as String?;
+      if (_currentFolderId != null && folderId != _currentFolderId) continue;
+      if (_match == null ||
+          _match!.hasMatch(title) ||
+          _match!.hasMatch(content)) {
+        yield _Result(
+          null,
+          title,
+          content,
+          type: _ItemType.note,
+          updated: note['updated'] as int?,
+          folderId: folderId,
+          noteId: note['id'] as String?,
+        );
       }
     }
   }
@@ -82,10 +121,19 @@ class _HistorySearchState extends State<HistorySearch> {
     }
     final query = _match;
     if (!widget.library && query == null) return;
+
+    // Include notes when in library mode or searching notes scope
+    if (widget.library || _scope == _Scope.all || _scope == _Scope.notes) {
+      yield* _notes();
+    }
+
     for (final chat in widget.session.chats) {
       if (chat['archived'] == true) continue;
       final messages = chat['messages'] as List? ?? const [];
-      if (!widget.library && _scope != _Scope.documents && query != null) {
+      if (!widget.library &&
+          _scope != _Scope.documents &&
+          _scope != _Scope.notes &&
+          query != null) {
         final title = chat['title'] as String? ?? '';
         final texts = messages.reversed
             .whereType<Data>()
@@ -93,14 +141,25 @@ class _HistorySearchState extends State<HistorySearch> {
             .whereType<String>();
         final match = texts.where(query.hasMatch).firstOrNull;
         if (match != null || query.hasMatch(title)) {
-          yield _Result(chat, title, match ?? texts.firstOrNull ?? '');
+          yield _Result(
+            chat,
+            title,
+            match ?? texts.firstOrNull ?? '',
+            updated: chat['updated'] as int?,
+          );
         }
       }
-      if (_scope != _Scope.chats) yield* _files(chat, messages);
+      if (_scope != _Scope.chats && _scope != _Scope.notes) {
+        yield* _files(chat, messages);
+      }
     }
   }
 
   void _open(_Result result) {
+    if (result.type == _ItemType.note) {
+      _openNote(result.noteId);
+      return;
+    }
     if (result.chat == null) {
       Navigator.pop(context);
       return;
@@ -118,6 +177,152 @@ class _HistorySearchState extends State<HistorySearch> {
       return;
     }
     Navigator.pop(context, latest);
+  }
+
+  Future<void> _openNote(String? noteId) async {
+    if (noteId == null) return;
+    final note = widget.session.notes.where((n) => n['id'] == noteId).firstOrNull;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => NotesEditor(
+          session: widget.session,
+          note: note,
+          folderId: _currentFolderId,
+        ),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _createNote() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => NotesEditor(
+          session: widget.session,
+          folderId: _currentFolderId,
+        ),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _createFolder() async {
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) {
+        final input = TextEditingController();
+        return AlertDialog(
+          title: const Text('New folder'),
+          content: TextField(
+            controller: input,
+            autofocus: true,
+            decoration: const InputDecoration(
+              hintText: 'Folder name',
+              border: OutlineInputBorder(),
+            ),
+            onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, input.text.trim()),
+              child: const Text('Create'),
+            ),
+          ],
+        );
+      },
+    );
+    if (name == null || name.isEmpty) return;
+    try {
+      await widget.session.saveFolder({
+        'id': 'folder-${DateTime.now().millisecondsSinceEpoch}',
+        'name': name,
+        'updated': DateTime.now().millisecondsSinceEpoch,
+      });
+      if (mounted) setState(() {});
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(friendly(e))),
+        );
+      }
+    }
+  }
+
+  Future<void> _moveToFolder(_Result item) async {
+    if (item.noteId == null) return;
+    final folders = widget.session.folders;
+    final target = await showDialog<String?>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('Move to folder'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx, ''),
+            child: const Text('No folder'),
+          ),
+          for (final folder in folders)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, folder['id'] as String),
+              child: Text(folder['name'] as String? ?? 'Untitled'),
+            ),
+        ],
+      ),
+    );
+    if (target == null) return;
+    final note = widget.session.notes.where((n) => n['id'] == item.noteId).firstOrNull;
+    if (note == null) return;
+    try {
+      await widget.session.saveNote({
+        ...note,
+        'folderId': target.isEmpty ? null : target,
+      });
+      if (mounted) setState(() {});
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(friendly(e))),
+        );
+      }
+    }
+  }
+
+  Future<void> _deleteNote(_Result item) async {
+    if (item.noteId == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete note?'),
+        content: Text('Delete "${item.title}"?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await widget.session.deleteNote(item.noteId!);
+      if (mounted) setState(() {});
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(friendly(e))),
+        );
+      }
+    }
   }
 
   Future<void> _preview(_Result result) async {
@@ -353,6 +558,7 @@ class _HistorySearchState extends State<HistorySearch> {
                 _Scope.all => 'All',
                 _Scope.chats => 'Chats',
                 _Scope.documents => 'Documents',
+                _Scope.notes => 'Notes',
               }),
             ),
           ),
@@ -372,91 +578,103 @@ class _HistorySearchState extends State<HistorySearch> {
         child: Icon(icon, size: 22, color: colors.onSurface),
       );
 
-  Widget _card(ColorScheme colors, _Result item) => Material(
-    color: colors.surfaceContainerLow,
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(16),
-      side: BorderSide(color: colors.outlineVariant),
-    ),
-    clipBehavior: Clip.antiAlias,
-    child: InkWell(
-      onTap: () => _preview(item),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: Text(
-                item.text,
-                maxLines: 5,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 13,
-                  height: 1.35,
-                  color: colors.onSurfaceVariant,
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                const Icon(CupertinoIcons.doc_text, size: 17),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    item.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w500,
-                      fontSize: 14,
-                    ),
+  Widget _card(ColorScheme colors, _Result item) => Semantics(
+    button: true,
+    label: '${item.document ? "Document" : "Chat"}: ${item.title}',
+    child: Material(
+      color: colors.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: colors.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _preview(item),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Text(
+                  item.text,
+                  maxLines: 5,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    height: 1.35,
+                    color: colors.onSurfaceVariant,
                   ),
                 ),
-              ],
-            ),
-          ],
+              ),
+              const SizedBox(height: 12),
+              ExcludeSemantics(
+                child: Row(
+                  children: [
+                    const Icon(CupertinoIcons.doc_text, size: 17),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        item.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w500,
+                          fontSize: 14,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     ),
   );
 
-  Widget _row(ColorScheme colors, _Result item) => InkWell(
-    onTap: () => item.document ? _preview(item) : _open(item),
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      child: Row(
-        children: [
-          _tileIcon(
-            colors,
-            item.document
-                ? CupertinoIcons.doc_text
-                : CupertinoIcons.chat_bubble,
-            filled: item.document,
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _highlight(
-                  item.title,
-                  TextStyle(
-                    fontSize: 17,
-                    letterSpacing: -.25,
-                    color: colors.onSurface,
-                  ),
-                ),
-                const SizedBox(height: 1),
-                _highlight(
-                  item.text,
-                  TextStyle(fontSize: 13.5, color: colors.onSurfaceVariant),
-                ),
-              ],
+  Widget _row(ColorScheme colors, _Result item) => Semantics(
+    button: true,
+    label: '${item.document ? "Document" : "Chat"}: ${item.title}',
+    child: InkWell(
+      onTap: () => item.document ? _preview(item) : _open(item),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Row(
+          children: [
+            ExcludeSemantics(
+              child: _tileIcon(
+                colors,
+                item.document
+                    ? CupertinoIcons.doc_text
+                    : CupertinoIcons.chat_bubble,
+                filled: item.document,
+              ),
             ),
-          ),
-        ],
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _highlight(
+                    item.title,
+                    TextStyle(
+                      fontSize: 17,
+                      letterSpacing: -.25,
+                      color: colors.onSurface,
+                    ),
+                  ),
+                  const SizedBox(height: 1),
+                  _highlight(
+                    item.text,
+                    TextStyle(fontSize: 13.5, color: colors.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     ),
   );

@@ -117,7 +117,7 @@ Widget chatButton(
   String label,
   Widget icon,
   VoidCallback? tap, {
-  double size = 44,
+  double size = 48,
   bool? selected,
 }) => IconButton(
   tooltip: label,
