@@ -45,7 +45,7 @@ service cloud.firestore {
       match /settings/personalization {
         allow get, delete: if isOwner(uid);
         allow create, update: if isOwner(uid)
-          && request.resource.data.keys().hasOnly(['aboutYou','responseStyle','searchEnabled','canvasEnabled','voiceEnabled'])
+          && request.resource.data.keys().hasOnly(['aboutYou','responseStyle','searchEnabled','canvasEnabled','voiceEnabled','warmth','enthusiasm','structure','emoji'])
           && (request.resource.data.aboutYou is string || !('aboutYou' in request.resource.data))
           && (request.resource.data.responseStyle is string || !('responseStyle' in request.resource.data));
       }

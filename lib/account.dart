@@ -5,6 +5,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:image_picker/image_picker.dart';
@@ -943,7 +944,15 @@ class _EditProfileState extends State<_EditProfile> {
         imageQuality: 90,
         requestFullMetadata: false,
       );
-      if (file != null) _selected = await _preparePhoto(file);
+      if (file != null && mounted) {
+        final prepared = await _preparePhoto(file);
+        final cropped = await showDialog<Uint8List>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => _PhotoCropper(image: prepared),
+        );
+        if (cropped != null) _selected = cropped;
+      }
     } on FormatException catch (error) {
       _error = error.message;
     } catch (_) {
@@ -1151,6 +1160,142 @@ class _EditProfileState extends State<_EditProfile> {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _PhotoCropper extends StatefulWidget {
+  const _PhotoCropper({required this.image});
+  final Uint8List image;
+
+  @override
+  State<_PhotoCropper> createState() => _PhotoCropperState();
+}
+
+class _PhotoCropperState extends State<_PhotoCropper> {
+  final _controller = TransformationController();
+  final _cropKey = GlobalKey();
+  bool _cropping = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _crop() async {
+    setState(() => _cropping = true);
+    try {
+      final boundary = _cropKey.currentContext?.findRenderObject()
+          as RenderRepaintBoundary?;
+      if (boundary == null) {
+        if (mounted) Navigator.pop(context);
+        return;
+      }
+      final image = await boundary.toImage(pixelRatio: 2.0);
+      final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+      image.dispose();
+      if (byteData == null) {
+        if (mounted) Navigator.pop(context);
+        return;
+      }
+      if (mounted) Navigator.pop(context, Uint8List.sublistView(byteData));
+    } catch (_) {
+      if (mounted) Navigator.pop(context);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final size = MediaQuery.sizeOf(context);
+    final cropSize = size.width < 400 ? size.width - 48 : 320.0;
+
+    return Dialog(
+      insetPadding: const EdgeInsets.all(16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(
+              'Adjust photo',
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+                color: colors.onSurface,
+              ),
+            ),
+          ),
+          Stack(
+            alignment: Alignment.center,
+            children: [
+              ClipOval(
+                child: SizedBox.square(
+                  dimension: cropSize,
+                  child: RepaintBoundary(
+                    key: _cropKey,
+                    child: InteractiveViewer(
+                      transformationController: _controller,
+                      minScale: 1.0,
+                      maxScale: 4.0,
+                      constrained: false,
+                      child: Image.memory(
+                        widget.image,
+                        fit: BoxFit.cover,
+                        width: cropSize,
+                        height: cropSize,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              IgnorePointer(
+                child: Container(
+                  width: cropSize,
+                  height: cropSize,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: colors.primary,
+                      width: 2,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Pinch to zoom, drag to position',
+            style: TextStyle(
+              fontSize: 12,
+              color: colors.onSurface.withValues(alpha: .6),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                TextButton(
+                  onPressed: _cropping ? null : () => Navigator.pop(context),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: _cropping ? null : _crop,
+                  child: _cropping
+                      ? const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('Done'),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1433,6 +1578,10 @@ class _CustomInstructionsState extends State<_CustomInstructions> {
   bool _searchEnabled = true;
   bool _canvasEnabled = true;
   bool _voiceEnabled = true;
+  int _warmth = 3;
+  int _enthusiasm = 3;
+  int _structure = 3;
+  int _emoji = 2;
 
   @override
   void initState() {
@@ -1454,6 +1603,10 @@ class _CustomInstructionsState extends State<_CustomInstructions> {
     _searchEnabled = data?['searchEnabled'] ?? true;
     _canvasEnabled = data?['canvasEnabled'] ?? true;
     _voiceEnabled = data?['voiceEnabled'] ?? true;
+    _warmth = (data?['warmth'] as int?) ?? 3;
+    _enthusiasm = (data?['enthusiasm'] as int?) ?? 3;
+    _structure = (data?['structure'] as int?) ?? 3;
+    _emoji = (data?['emoji'] as int?) ?? 2;
     setState(() => _loading = false);
   }
 
@@ -1471,6 +1624,10 @@ class _CustomInstructionsState extends State<_CustomInstructions> {
         'searchEnabled': _searchEnabled,
         'canvasEnabled': _canvasEnabled,
         'voiceEnabled': _voiceEnabled,
+        'warmth': _warmth,
+        'enthusiasm': _enthusiasm,
+        'structure': _structure,
+        'emoji': _emoji,
       }, SetOptions(merge: true));
       if (mounted) Navigator.pop(context);
     } catch (e) {
@@ -1569,6 +1726,52 @@ class _CustomInstructionsState extends State<_CustomInstructions> {
                       borderSide: BorderSide.none,
                     ),
                   ),
+                ),
+                const SizedBox(height: 32),
+                Text(
+                  'Conversation style',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: colors.onSurface,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Adjust how the assistant communicates with you.',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: colors.onSurface.withValues(alpha: .6),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                _TraitSlider(
+                  label: 'Warmth',
+                  leftLabel: 'Formal',
+                  rightLabel: 'Casual',
+                  value: _warmth,
+                  onChanged: (v) => setState(() => _warmth = v),
+                ),
+                _TraitSlider(
+                  label: 'Enthusiasm',
+                  leftLabel: 'Reserved',
+                  rightLabel: 'Expressive',
+                  value: _enthusiasm,
+                  onChanged: (v) => setState(() => _enthusiasm = v),
+                ),
+                _TraitSlider(
+                  label: 'Structure',
+                  leftLabel: 'Freeform',
+                  rightLabel: 'Structured',
+                  value: _structure,
+                  onChanged: (v) => setState(() => _structure = v),
+                ),
+                _TraitSlider(
+                  label: 'Emoji use',
+                  leftLabel: 'Never',
+                  rightLabel: 'Frequent',
+                  value: _emoji,
+                  onChanged: (v) => setState(() => _emoji = v),
                 ),
                 const SizedBox(height: 32),
                 Text(
@@ -1673,6 +1876,82 @@ class _FeatureToggle extends StatelessWidget {
           Switch.adaptive(
             value: value,
             onChanged: onChanged,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TraitSlider extends StatelessWidget {
+  const _TraitSlider({
+    required this.label,
+    required this.leftLabel,
+    required this.rightLabel,
+    required this.value,
+    required this.onChanged,
+  });
+  final String label;
+  final String leftLabel;
+  final String rightLabel;
+  final int value;
+  final ValueChanged<int> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(label, style: const TextStyle(fontSize: 14)),
+              Text(
+                ['', 'Very low', 'Low', 'Medium', 'High', 'Very high'][value],
+                style: TextStyle(
+                  fontSize: 12,
+                  color: colors.primary,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Text(
+                leftLabel,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: colors.onSurface.withValues(alpha: .5),
+                ),
+              ),
+              Expanded(
+                child: SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 4,
+                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
+                  ),
+                  child: Slider(
+                    value: value.toDouble(),
+                    min: 1,
+                    max: 5,
+                    divisions: 4,
+                    onChanged: (v) => onChanged(v.round()),
+                  ),
+                ),
+              ),
+              Text(
+                rightLabel,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: colors.onSurface.withValues(alpha: .5),
+                ),
+              ),
+            ],
           ),
         ],
       ),

@@ -78,7 +78,9 @@ class Session extends ChangeNotifier {
   static const vault = FlutterSecureStorage();
   final subscriptions = <StreamSubscription<dynamic>>[];
   List<Data> cloud = [], device = [], agents = [], localChats = [], synced = [];
+  List<Data> notes = [], folders = [];
   List<Data> turns = [];
+  bool libraryGridView = true;
   String? currentId, selectedId, error, gatewayError, deviceDefault;
   String? currentProjectId;
   String? _projectInstructions;
@@ -109,6 +111,7 @@ class Session extends ChangeNotifier {
   bool searchEnabled = true;
   bool canvasEnabled = true;
   bool voiceEnabled = true;
+  int _warmth = 3, _enthusiasm = 3, _structure = 3, _emoji = 2;
 
   /// Combines custom instructions with agent and project instructions.
   /// Skipped for temporary chats to match ChatGPT behavior.
@@ -121,6 +124,10 @@ class Session extends ChangeNotifier {
     if (_responseStyle?.isNotEmpty == true) {
       parts.add('Response style: $_responseStyle');
     }
+    final traits = _buildTraitsInstruction();
+    if (traits.isNotEmpty) {
+      parts.add(traits);
+    }
     if (_projectInstructions?.isNotEmpty == true) {
       parts.add('Project instructions: $_projectInstructions');
     }
@@ -128,6 +135,49 @@ class Session extends ChangeNotifier {
       parts.add(choice.instructions);
     }
     return parts.join('\n\n');
+  }
+
+  String _buildTraitsInstruction() {
+    final traits = <String>[];
+    if (_warmth != 3) {
+      traits.add(switch (_warmth) {
+        1 => 'very formal and professional',
+        2 => 'somewhat formal',
+        4 => 'friendly and approachable',
+        5 => 'very casual and warm',
+        _ => '',
+      });
+    }
+    if (_enthusiasm != 3) {
+      traits.add(switch (_enthusiasm) {
+        1 => 'reserved and understated',
+        2 => 'somewhat reserved',
+        4 => 'enthusiastic',
+        5 => 'very enthusiastic and expressive',
+        _ => '',
+      });
+    }
+    if (_structure != 3) {
+      traits.add(switch (_structure) {
+        1 => 'freeform and conversational',
+        2 => 'somewhat casual in structure',
+        4 => 'well-organized with clear structure',
+        5 => 'highly structured with bullet points and headers',
+        _ => '',
+      });
+    }
+    if (_emoji != 2) {
+      traits.add(switch (_emoji) {
+        1 => 'never use emojis',
+        3 => 'use occasional emojis where appropriate',
+        4 => 'use emojis frequently',
+        5 => 'use lots of emojis',
+        _ => '',
+      });
+    }
+    final filtered = traits.where((t) => t.isNotEmpty).toList();
+    if (filtered.isEmpty) return '';
+    return 'Communication style: Be ${filtered.join(', ')}.';
   }
 
   String get storageKey => 'oakai-${user.uid}';
@@ -271,6 +321,10 @@ class Session extends ChangeNotifier {
         searchEnabled = prefs?['searchEnabled'] ?? true;
         canvasEnabled = prefs?['canvasEnabled'] ?? true;
         voiceEnabled = prefs?['voiceEnabled'] ?? true;
+        _warmth = (prefs?['warmth'] as int?) ?? 3;
+        _enthusiasm = (prefs?['enthusiasm'] as int?) ?? 3;
+        _structure = (prefs?['structure'] as int?) ?? 3;
+        _emoji = (prefs?['emoji'] as int?) ?? 2;
         update();
       }, onError: problem),
     );
@@ -282,9 +336,14 @@ class Session extends ChangeNotifier {
         deviceDefault = obj['default'] as String?;
         naturalVoice = obj['naturalVoice'] == true;
         voiceName = obj['voiceName'] as String?;
+        deviceVoiceName = obj['deviceVoiceName'] as String?;
+        deviceVoiceLocale = obj['deviceVoiceLocale'] as String?;
         autoReadResponses = obj['autoReadResponses'] == true;
         speechSpeed = (obj['speechSpeed'] as num?)?.toDouble() ?? 1.0;
         localChats = List<Data>.from(obj['chats']);
+        notes = List<Data>.from(obj['notes'] ?? []);
+        folders = List<Data>.from(obj['folders'] ?? []);
+        libraryGridView = obj['libraryGridView'] ?? true;
       }
       _vaultReady = true;
     } catch (_) {
@@ -336,26 +395,67 @@ class Session extends ChangeNotifier {
     }
   }
 
-  Future<void> saveLocal({List<Data>? devices, List<Data>? history}) async {
+  Future<void> saveLocal({
+    List<Data>? devices,
+    List<Data>? history,
+    List<Data>? notesList,
+    List<Data>? foldersList,
+  }) async {
     if (!_vaultReady) {
       throw const OakError('Reopen Oakai to reconnect to local storage.');
     }
     final nextDevices = devices ?? device;
     final nextChats = history ?? localChats;
+    final nextNotes = notesList ?? notes;
+    final nextFolders = foldersList ?? folders;
     await vault.write(
       key: storageKey,
       value: jsonEncode({
         'devices': nextDevices,
         'chats': nextChats,
+        'notes': nextNotes,
+        'folders': nextFolders,
+        'libraryGridView': libraryGridView,
         'default': deviceDefault,
         'naturalVoice': naturalVoice,
         'voiceName': ?voiceName,
+        'deviceVoiceName': ?deviceVoiceName,
+        'deviceVoiceLocale': ?deviceVoiceLocale,
         'autoReadResponses': autoReadResponses,
         'speechSpeed': speechSpeed,
       }),
     );
     device = nextDevices;
     localChats = nextChats;
+    notes = nextNotes;
+    folders = nextFolders;
+  }
+
+  Future<void> saveNote(Data note) async {
+    final id = note['id'] as String;
+    await saveLocal(notesList: [note, ...notes.where((n) => n['id'] != id)]);
+  }
+
+  Future<void> deleteNote(String id) async {
+    await saveLocal(notesList: notes.where((n) => n['id'] != id).toList());
+  }
+
+  Future<void> saveFolder(Data folder) async {
+    final id = folder['id'] as String;
+    await saveLocal(foldersList: [folder, ...folders.where((f) => f['id'] != id)]);
+  }
+
+  Future<void> deleteFolder(String id) async {
+    await saveLocal(
+      foldersList: folders.where((f) => f['id'] != id).toList(),
+      notesList: notes.map((n) => n['folderId'] == id ? {...n, 'folderId': null} : n).toList(),
+    );
+  }
+
+  Future<void> setLibraryGridView(bool grid) async {
+    libraryGridView = grid;
+    update();
+    await saveLocal();
   }
 
   Future<void> connection(Data values, {bool refresh = false}) async {
@@ -637,13 +737,25 @@ class Session extends ChangeNotifier {
   /// per device; the reply text goes to the provider that owns the voice.
   bool naturalVoice = false;
   String? voiceName;
+  String? deviceVoiceName;
+  String? deviceVoiceLocale;
   bool autoReadResponses = false;
   double speechSpeed = 1.0;
-  Future<void> setVoice({bool? natural, String? name, bool? autoRead, double? speed}) async {
+  Future<void> setVoice({
+    bool? natural,
+    String? name,
+    String? deviceName,
+    String? deviceLocale,
+    bool? autoRead,
+    double? speed,
+  }) async {
     final wasNatural = naturalVoice, wasName = voiceName;
+    final wasDeviceName = deviceVoiceName, wasDeviceLocale = deviceVoiceLocale;
     final wasAutoRead = autoReadResponses, wasSpeed = speechSpeed;
     naturalVoice = natural ?? naturalVoice;
     voiceName = name ?? voiceName;
+    deviceVoiceName = deviceName ?? deviceVoiceName;
+    deviceVoiceLocale = deviceLocale ?? deviceVoiceLocale;
     autoReadResponses = autoRead ?? autoReadResponses;
     speechSpeed = speed ?? speechSpeed;
     update();
@@ -652,6 +764,8 @@ class Session extends ChangeNotifier {
     } catch (e) {
       naturalVoice = wasNatural;
       voiceName = wasName;
+      deviceVoiceName = wasDeviceName;
+      deviceVoiceLocale = wasDeviceLocale;
       autoReadResponses = wasAutoRead;
       speechSpeed = wasSpeed;
       problem(e);
