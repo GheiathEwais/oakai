@@ -880,6 +880,110 @@ class _ChatViewState extends State<ChatView>
     );
   }
 
+  void _showArchivedChats() {
+    final archived = s.chats.where((c) => c['archived'] == true).toList();
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => DraggableScrollableSheet(
+        initialChildSize: 0.6,
+        minChildSize: 0.3,
+        maxChildSize: 0.9,
+        expand: false,
+        builder: (_, controller) => Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+              child: Row(
+                children: [
+                  const Text(
+                    'Archived chats',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+                  ),
+                  const Spacer(),
+                  Text(
+                    '${archived.length}',
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: colors.onSurface.withValues(alpha: .5),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: archived.isEmpty
+                  ? Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            C.archivebox,
+                            size: 48,
+                            color: colors.onSurface.withValues(alpha: .3),
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            'No archived chats',
+                            style: TextStyle(
+                              fontSize: 16,
+                              color: colors.onSurface.withValues(alpha: .5),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  : ListView.builder(
+                      controller: controller,
+                      itemCount: archived.length,
+                      itemBuilder: (_, i) {
+                        final c = archived[i];
+                        return ListTile(
+                          title: Text(
+                            c['title'] ?? 'Untitled',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          trailing: PopupMenuButton<String>(
+                            tooltip: 'Options',
+                            onSelected: (v) async {
+                              if (v == 'unarchive') {
+                                await s.change(c, {'archived': false});
+                                if (ctx.mounted) Navigator.pop(ctx);
+                              } else if (v == 'delete') {
+                                await s.change(c, null);
+                                if (ctx.mounted) Navigator.pop(ctx);
+                              }
+                            },
+                            itemBuilder: (_) => [
+                              const PopupMenuItem(
+                                value: 'unarchive',
+                                child: Text('Unarchive'),
+                              ),
+                              PopupMenuItem(
+                                value: 'delete',
+                                child: Text(
+                                  'Delete',
+                                  style: TextStyle(color: colors.error),
+                                ),
+                              ),
+                            ],
+                          ),
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            s.open(c);
+                          },
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget menu(Data c, {bool inChat = true}) => PopupMenuButton<String>(
     enabled: !s.sending,
     tooltip: 'Chat options',
@@ -1095,6 +1199,10 @@ class _ChatViewState extends State<ChatView>
                     drawer(false);
                     useVoice();
                   }),
+                row(C.archivebox, 'Archived', () {
+                  drawer(false);
+                  _showArchivedChats();
+                }),
                 if (pinned.isNotEmpty) ...[
                   headline('Pinned'),
                   ...pinned.map(chat),
