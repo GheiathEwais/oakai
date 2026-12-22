@@ -31,7 +31,7 @@ test('OpenAI deltas survive UTF-8 and CRLF boundaries, with whitespace preserved
   }
 });
 
-test('Anthropic emits only text deltas and waits for message_stop', async () => {
+test('Anthropic emits text and thinking deltas and waits for message_stop', async () => {
   const events = [
     { type: 'message_start' },
     { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: '∅' } },
@@ -40,17 +40,17 @@ test('Anthropic emits only text deltas and waits for message_stop', async () => 
     { type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: '{}' } },
     stopReason('end_turn'),
   ];
-  assert.deepEqual(await collect([...events, messageStop]), ['✓']);
+  assert.deepEqual(await collect([...events, messageStop]), [{ thinking: '∅' }, '✓']);
   await assert.rejects(collect(events), { code: 'STREAM_LOST' });
 });
 
-test('Gemini yields only visible parts of the first candidate, including its final text', async () => {
+test('Gemini yields visible and thinking parts of the first candidate, including its final text', async () => {
   const content = { parts: [{ text: 'α' }, { thought: true, text: 'β' }, { text: 'γ' }] };
   assert.deepEqual(await collect([
     { candidates: [{ content }, { content }] },
     { candidates: [{ content: { parts: [{ text: 'δ' }] }, finishReason: 'STOP' }] },
     { usageMetadata: {} },
-  ]), ['α', 'γ', 'δ']);
+  ]), ['α', { thinking: 'β' }, 'γ', 'δ']);
 });
 
 test('a missing terminator never promotes partial output to a completed response', async () => {

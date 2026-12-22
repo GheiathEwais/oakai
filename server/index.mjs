@@ -196,11 +196,15 @@ async function chat(uid,body,signal,res) {
     res.flushHeaders();
     let count=0;
     try {
-      for await (const delta of stream) {
+      for await (const chunk of stream) {
         if(signal.aborted)return;
-        if(!delta)continue;
-        count+=delta.length;
-        if(!res.write(JSON.stringify({delta})+'\n'))await once(res,'drain',{signal});
+        if(!chunk)continue;
+        // chunk is either a string (text) or {thinking: string}
+        const isThinking=typeof chunk==='object'&&chunk.thinking;
+        const text=isThinking?chunk.thinking:chunk;
+        count+=text.length;
+        const msg=isThinking?{thinking:text}:{delta:text};
+        if(!res.write(JSON.stringify(msg)+'\n'))await once(res,'drain',{signal});
       }
     } catch(e) {
       // Providers reject image input for text-only models with a generic

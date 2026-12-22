@@ -878,13 +878,23 @@ class Session extends ChangeNotifier {
       if (_cancelled || _disposed) return;
       turns = [...turns, reply];
       update();
-      final stream = onDevice
-          ? gguf.generate(file!['id'], context, active.instructions)
-          : gateway.generate(active, context, local);
-      await for (final delta in stream) {
-        if (_cancelled || _disposed) break;
-        reply['text'] += delta;
-        update();
+      if (onDevice) {
+        // Local GGUF models don't support thinking - yields plain strings
+        await for (final delta in gguf.generate(file!['id'], context, active.instructions)) {
+          if (_cancelled || _disposed) break;
+          reply['text'] += delta;
+          update();
+        }
+      } else {
+        // Gateway yields {text: ...} or {thinking: ...}
+        await for (final chunk in gateway.generate(active, context, local)) {
+          if (_cancelled || _disposed) break;
+          if (chunk['text'] != null) reply['text'] += chunk['text'];
+          if (chunk['thinking'] != null) {
+            reply['thinking'] = (reply['thinking'] ?? '') + chunk['thinking'];
+          }
+          update();
+        }
       }
       if (reply['text'] == '' && !_cancelled) fail('NO_TEXT');
     } catch (e) {

@@ -1479,9 +1479,12 @@ class _ChatViewState extends State<ChatView>
         ),
       );
     }
+    final thinking = m['thinking'] as String?;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (thinking != null && thinking.isNotEmpty)
+          ThinkingBlock(thinking: thinking, colors: colors),
         MarkdownBody(
           data: hit == null ? text : markFindMatch(text, hit.start, hit.end),
           inlineSyntaxes: [findMarkSyntax],
@@ -2477,4 +2480,73 @@ class _PictureViewer extends StatelessWidget {
       ],
     ),
   );
+}
+
+class ThinkingBlock extends StatefulWidget {
+  const ThinkingBlock({super.key, required this.thinking, required this.colors});
+  final String thinking;
+  final ColorScheme colors;
+
+  @override
+  State<ThinkingBlock> createState() => _ThinkingBlockState();
+}
+
+class _ThinkingBlockState extends State<ThinkingBlock> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final muted = widget.colors.onSurface.withValues(alpha: .5);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          GestureDetector(
+            onTap: () => setState(() => _expanded = !_expanded),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  _expanded ? C.chevron_down : C.chevron_right,
+                  size: 14,
+                  color: muted,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  _expanded ? 'Hide thinking' : 'Show thinking',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: muted,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (_expanded)
+            Container(
+              margin: const EdgeInsets.only(top: 8),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: widget.colors.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: widget.colors.outlineVariant.withValues(alpha: .3),
+                ),
+              ),
+              child: SelectableText(
+                widget.thinking,
+                style: TextStyle(
+                  fontSize: 14,
+                  height: 1.5,
+                  color: widget.colors.onSurface.withValues(alpha: .7),
+                  fontFamily: 'monospace',
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 }

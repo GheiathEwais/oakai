@@ -38,6 +38,7 @@ function validateEvent(event, candidate) {
 
 // These providers send one JSON payload per SSE data line. Decode UTF-8 before
 // splitting lines because both a character and an event can cross chunk boundaries.
+// Yields either strings (text) or {thinking: string} objects for thinking blocks.
 export async function* parseCloudStream(body) {
   let pending = '';
   let completed = false;
@@ -51,19 +52,35 @@ export async function* parseCloudStream(body) {
       const event = decodeEvent(data);
       const candidate = event.candidates?.[0];
       validateEvent(event, candidate);
+      // OpenAI Responses API - text
       if (event.type === 'response.output_text.delta') {
         if (typeof event.delta !== 'string') fail('PROVIDER');
         if (event.delta) yield event.delta;
       }
+      // OpenAI Responses API - reasoning summary
+      if (event.type === 'response.reasoning_summary_text.delta') {
+        if (typeof event.delta !== 'string') fail('PROVIDER');
+        if (event.delta) yield { thinking: event.delta };
+      }
+      // Anthropic - text
       if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
         if (typeof event.delta.text !== 'string') fail('PROVIDER');
         if (event.delta.text) yield event.delta.text;
       }
+      // Anthropic - thinking
+      if (event.type === 'content_block_delta' && event.delta?.type === 'thinking_delta') {
+        if (typeof event.delta.thinking !== 'string') fail('PROVIDER');
+        if (event.delta.thinking) yield { thinking: event.delta.thinking };
+      }
+      // Gemini - parts (text and thinking)
       const parts = candidate?.content?.parts ?? [];
       if (!Array.isArray(parts)) fail('PROVIDER');
       for (const part of parts) {
         if (part?.text != null && typeof part.text !== 'string') fail('PROVIDER');
-        if (part?.text && !part.thought) yield part.text;
+        if (part?.text) {
+          if (part.thought) yield { thinking: part.text };
+          else yield part.text;
+        }
       }
       if (event.type === 'message_stop' || event.type === 'response.completed' || candidate?.finishReason === 'STOP') {
         completed = true;

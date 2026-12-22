@@ -391,7 +391,9 @@ class Gateway {
     }
   }
 
-  Stream<String> generate(Choice choice, List<Data> turns, Data? local) async* {
+  /// Yields text chunks and thinking chunks from the model.
+  /// Each chunk is either {'text': content} or {'thinking': content}.
+  Stream<Map<String, String>> generate(Choice choice, List<Data> turns, Data? local) async* {
     final client = http.Client();
     _active = client;
     try {
@@ -470,12 +472,13 @@ class Gateway {
           final choices = msg['choices'] as List?;
           if (choices == null || choices.isEmpty) continue;
           final piece = choices.first['delta']?['content'];
-          if (piece is String) yield piece;
+          if (piece is String) yield {'text': piece};
         } else {
           final msg = jsonDecode(line);
           if (msg['error'] != null) fail(msg['error']);
           if (msg['done'] == true) return;
-          if (msg['delta'] is String) yield msg['delta'] as String;
+          if (msg['delta'] is String) yield {'text': msg['delta'] as String};
+          if (msg['thinking'] is String) yield {'thinking': msg['thinking'] as String};
         }
       }
       throw const OakError('The response was interrupted.');

@@ -72,10 +72,16 @@ export async function* streamCloud(c,{model,messages,instructions,maxTokens,sign
   let body,path;
   if(c.type==='openai') {
     path='/responses';
-    body={model,input:messages.map(openaiResponsesTurn),stream:true,store:false,max_output_tokens:maxTokens,...(instructions?{instructions}:{})};
+    body={model,input:messages.map(openaiResponsesTurn),stream:true,store:false,max_output_tokens:maxTokens,
+      // Request reasoning summaries from o3/o1 models
+      reasoning:{effort:'medium',summary:'auto'},
+      ...(instructions?{instructions}:{})};
   }else if(c.type==='anthropic'){
     path='/messages';
-    body={model,messages:messages.map(anthropicTurn),stream:true,max_tokens:maxTokens,...(instructions?{system:instructions}:{})};
+    body={model,messages:messages.map(anthropicTurn),stream:true,max_tokens:maxTokens,
+      // Enable extended thinking for Claude 4.6+ models
+      thinking:{type:'adaptive'},
+      ...(instructions?{system:instructions}:{})};
   }else{
     path='/models/'+encodeURIComponent(model)+':streamGenerateContent?alt=sse';
     body={contents:messages.map(geminiTurn),
