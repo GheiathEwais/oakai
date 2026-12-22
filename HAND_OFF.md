@@ -4,6 +4,8 @@ Updated 2026-12-21 at 17:20 MST (commit a837d6d, pushed). Open this checkout in 
 
 ## Resume here
 
+**Trackers.** [TASKS.md](TASKS.md) is the feature tracker: what is built, plus Groups A–D of remaining work with IDs, states and acceptance. [CHECKPOINT.md](CHECKPOINT.md) is the evidence log for the six plan steps. Update both when a task changes state. As of 17:40 MST the owner is setting up an image model and web search for Group B, and Group A is in progress starting with A1.
+
 **December 21 afternoon.** The owner withdrew the earlier report of a failed LM Studio send from the installed APK because LM Studio now works. The owner approved two additional short local emulator prompts only. Keep the PC gateway private. Compare the rebuilt mobile screens against 016, 018–021, 182, 420–421 and 424 before claiming visual parity.
 
 **16:35 MST update.** See the dated ledger entries in [CHECKPOINT.md](CHECKPOINT.md). The cleartext policy was ruled out, the emulator reaches the LAN LM Studio host directly, and the mid-screen header bug is fixed. The working tree (0.2.0+2) is not committed. Both approved emulator prompts are still unused. The header fix is verified on the emulator with the disposable test user signed in; see the CHECKPOINT test-accounts section. At 17:12 the new journeys were checked on the emulator with Bedrock; see the CHECKPOINT table. Next: repeat them in Chrome, then commit once the owner approves. The test user's local chats, the QA Bedrock connection and /sdcard/Download/oakai-qa-note.md remain on the emulator.

@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/rendering.dart'
+    show RenderAbstractViewport, ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
@@ -19,6 +21,7 @@ import 'voice.dart';
 import 'model_library.dart';
 import 'history_search.dart';
 import 'document.dart';
+import 'find_in_chat.dart';
 import 'ai_settings.dart';
 
 typedef C = CupertinoIcons;
@@ -46,6 +49,18 @@ class _ChatViewState extends State<ChatView>
       collapsed = false,
       voiceConsent = false,
       showDown = false;
+
+  // Find in chat (references 047–048): a pill replaces the header, the
+  // composer hides, and the current match is tinted and scrolled into view.
+  final findInput = TextEditingController();
+  final findFocus = FocusNode();
+  final messageKeys = <int, GlobalKey>{};
+  bool finding = false;
+  String? findChatId;
+  List<FindMatch> matches = const [];
+  int matchAt = -1;
+  FindMatch? get currentMatch =>
+      matchAt >= 0 && matchAt < matches.length ? matches[matchAt] : null;
   bool get wide => MediaQuery.sizeOf(context).width >= 850;
   Color get accent => oakaiAccent.value;
   ColorScheme get colors => Theme.of(context).colorScheme;
@@ -80,14 +95,31 @@ class _ChatViewState extends State<ChatView>
 
   void _onChanged() {
     if (!mounted) return;
+    if (finding && s.currentId != findChatId) closeFind();
+    if (finding) {
+      setState(() {});
+      return;
+    }
     final bottom = !scroll.hasClients || scroll.position.extentAfter < 100;
     setState(() {});
     if (bottom) toEnd();
   }
 
-  void toEnd() => WidgetsBinding.instance.addPostFrameCallback((_) {
-    if (scroll.hasClients) scroll.jumpTo(scroll.position.maxScrollExtent);
-  });
+  // The list lays items out lazily, so the end grows as long replies are
+  // measured. Re-jump until it settles (bounded) to land on the latest turn.
+  void toEnd([int frames = 6]) =>
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!scroll.hasClients) return;
+        final end = scroll.position.maxScrollExtent;
+        scroll.jumpTo(end);
+        if (frames > 1) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (scroll.hasClients && scroll.position.maxScrollExtent != end) {
+              toEnd(frames - 1);
+            }
+          });
+        }
+      });
   @override
   void dispose() {
     slide.dispose();
@@ -96,6 +128,8 @@ class _ChatViewState extends State<ChatView>
     s.dispose();
     input.dispose();
     focus.dispose();
+    findInput.dispose();
+    findFocus.dispose();
     scroll.dispose();
     super.dispose();
   }
@@ -115,6 +149,64 @@ class _ChatViewState extends State<ChatView>
   void settings() => navigate(AiSettings(session: s));
   void account() =>
       navigate(AccountScreen(user: widget.user, onAi: settings, session: s));
+  void openFind() {
+    drawer(false);
+    focus.unfocus();
+    setState(() {
+      finding = true;
+      findChatId = s.currentId;
+    });
+    findFocus.requestFocus();
+  }
+
+  void closeFind() {
+    findFocus.unfocus();
+    findInput.clear();
+    setState(() {
+      finding = false;
+      matches = const [];
+      matchAt = -1;
+    });
+  }
+
+  void runFind(String query) {
+    final next = findMatches(s.turns, query);
+    // Like the reference, start at the most recent match (048: "3 of 3").
+    setState(() {
+      matches = next;
+      matchAt = next.length - 1;
+    });
+    revealMatch();
+  }
+
+  void stepFind(int delta) {
+    if (matches.isEmpty) return;
+    setState(() => matchAt = (matchAt + delta) % matches.length);
+    revealMatch();
+  }
+
+  void revealMatch() => WidgetsBinding.instance.addPostFrameCallback((_) {
+    final m = currentMatch;
+    final box =
+        messageKeys[m?.message]?.currentContext?.findRenderObject()
+            as RenderBox?;
+    if (m == null || box == null || !box.attached || !scroll.hasClients) {
+      return;
+    }
+    final viewport = RenderAbstractViewport.of(box);
+    final top = viewport.getOffsetToReveal(box, 0).offset;
+    // Long replies: aim at the match's approximate line, not the bubble top.
+    final length = (s.turns[m.message]['text'] as String).length;
+    final within = box.size.height * (m.start / (length == 0 ? 1 : length));
+    final target = (top + within - scroll.position.viewportDimension * .35)
+        .clamp(0.0, scroll.position.maxScrollExtent);
+    scroll.animateTo(
+      target,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+    );
+  });
+
   void reset() {
     drawer(false);
     input.clear();
@@ -407,12 +499,18 @@ class _ChatViewState extends State<ChatView>
         picker();
         return;
       }
+      if (v == 'find') {
+        openFind();
+        return;
+      }
       action(c, v);
     },
     itemBuilder: (_) => [
       for (final (key, label, icon) in [
         ('share', 'Share text', C.square_arrow_up),
         if (inChat) ('model', 'Models and agents', C.square_grid_2x2),
+        if (inChat && (c['messages'] as List? ?? []).isNotEmpty)
+          ('find', 'Find in chat', C.search),
         ('pin', c['pinned'] == true ? 'Unpin' : 'Pin', C.pin),
         ('rename', 'Rename', C.pencil),
         if (inChat) ('files', 'Uploaded files', C.paperclip),
@@ -773,6 +871,7 @@ class _ChatViewState extends State<ChatView>
     final m = s.turns[i];
     final last = i == s.turns.length - 1;
     final text = m['text'] as String;
+    final hit = finding && currentMatch?.message == i ? currentMatch : null;
     if (m['role'] == 'user') {
       final bubble = dark
           ? Color.alphaBlend(accent.withValues(alpha: .3), colors.surface)
@@ -803,13 +902,18 @@ class _ChatViewState extends State<ChatView>
                   color: bubble,
                   borderRadius: BorderRadius.circular(22),
                 ),
-                child: SelectableText(
-                  text,
-                  style: TextStyle(
-                    fontSize: 17,
-                    height: 1.45,
-                    letterSpacing: -.2,
-                    color: ink,
+                child: SelectableText.rich(
+                  highlightPlain(
+                    text,
+                    hit?.start ?? -1,
+                    hit?.end ?? -1,
+                    TextStyle(
+                      fontSize: 17,
+                      height: 1.45,
+                      letterSpacing: -.2,
+                      color: ink,
+                    ),
+                    colors.brightness,
                   ),
                 ),
               ),
@@ -835,7 +939,12 @@ class _ChatViewState extends State<ChatView>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         MarkdownBody(
-          data: text,
+          data: hit == null ? text : markFindMatch(text, hit.start, hit.end),
+          inlineSyntaxes: [findMarkSyntax],
+          builders: {'findmark': FindMarkBuilder(colors.brightness)},
+          // Models put one item per line without Markdown hard breaks; keep
+          // those lines apart as ChatGPT does instead of joining them.
+          softLineBreak: true,
           selectable: true,
           shrinkWrap: true,
           styleSheet: MarkdownStyleSheet(
@@ -1181,7 +1290,79 @@ class _ChatViewState extends State<ChatView>
     );
   }
 
+  Widget findBar() {
+    final query = findInput.text.trim();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+      child: FloatSurface(
+        child: SizedBox(
+          height: 52,
+          child: Row(
+            children: [
+              const SizedBox(width: 16),
+              Icon(C.search, size: 21, color: muted),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextField(
+                  controller: findInput,
+                  focusNode: findFocus,
+                  autofocus: true,
+                  textInputAction: TextInputAction.search,
+                  onChanged: runFind,
+                  onSubmitted: (_) {
+                    stepFind(1);
+                    findFocus.requestFocus();
+                  },
+                  style: const TextStyle(fontSize: 17),
+                  decoration: InputDecoration(
+                    hintText: 'Find in chat',
+                    hintStyle: TextStyle(color: muted),
+                    border: InputBorder.none,
+                    isCollapsed: true,
+                  ),
+                ),
+              ),
+              if (query.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(left: 8, right: 4),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      matches.isEmpty
+                          ? 'No results'
+                          : '${matchAt + 1} of ${matches.length}',
+                      style: TextStyle(color: muted, fontSize: 16),
+                    ),
+                  ),
+                ),
+              chatButton(
+                'Next match',
+                const Icon(C.chevron_down, size: 20),
+                matches.isEmpty ? null : () => stepFind(1),
+                size: 40,
+              ),
+              chatButton(
+                'Previous match',
+                const Icon(C.chevron_up, size: 20),
+                matches.isEmpty ? null : () => stepFind(-1),
+                size: 40,
+              ),
+              chatButton(
+                'Close find',
+                const Icon(C.xmark, size: 20),
+                closeFind,
+                size: 40,
+              ),
+              const SizedBox(width: 6),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget header() {
+    if (finding) return findBar();
     final has = s.turns.isNotEmpty;
     final model = s.selected;
     final name = model?.label ?? (s.choices.isEmpty ? 'Connect' : 'Models');
@@ -1365,7 +1546,15 @@ class _ChatViewState extends State<ChatView>
                     keyboardDismissBehavior:
                         ScrollViewKeyboardDismissBehavior.onDrag,
                     itemCount: s.turns.length,
-                    itemBuilder: (_, i) => message(i),
+                    // Find needs every message laid out to scroll to a match;
+                    // chats are capped at 80 turns, so this stays bounded.
+                    scrollCacheExtent: finding
+                        ? const ScrollCacheExtent.pixels(1e6)
+                        : null,
+                    itemBuilder: (_, i) => KeyedSubtree(
+                      key: messageKeys.putIfAbsent(i, GlobalKey.new),
+                      child: message(i),
+                    ),
                   ),
                 ),
               ),
@@ -1398,121 +1587,124 @@ class _ChatViewState extends State<ChatView>
                 ),
               ),
             Align(alignment: Alignment.topCenter, child: header()),
-            Align(
-              alignment: wide && !has
-                  ? Alignment.center
-                  : Alignment.bottomCenter,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 780),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (showDown && has)
-                      FloatSurface(
-                        child: chatButton(
-                          'Scroll to bottom',
-                          const Icon(C.arrow_down, size: 20),
-                          toEnd,
-                          size: 38,
+            if (!finding)
+              Align(
+                alignment: wide && !has
+                    ? Alignment.center
+                    : Alignment.bottomCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 780),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (showDown && has)
+                        FloatSurface(
+                          child: chatButton(
+                            'Scroll to bottom',
+                            const Icon(C.arrow_down, size: 20),
+                            toEnd,
+                            size: 38,
+                          ),
                         ),
-                      ),
-                    Flexible(
-                      child: SingleChildScrollView(
-                        reverse: true,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [
-                                colors.surface.withValues(alpha: 0),
-                                colors.surface.withValues(alpha: .94),
-                                (dark ? Colors.black : const Color(0xfff8f8f8))
-                                    .withValues(alpha: .98),
+                      Flexible(
+                        child: SingleChildScrollView(
+                          reverse: true,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  colors.surface.withValues(alpha: 0),
+                                  colors.surface.withValues(alpha: .94),
+                                  (dark
+                                          ? Colors.black
+                                          : const Color(0xfff8f8f8))
+                                      .withValues(alpha: .98),
+                                ],
+                                stops: const [0, .52, 1],
+                              ),
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (!has && !editing && s.temporary)
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      28,
+                                      12,
+                                      28,
+                                      30,
+                                    ),
+                                    child: Column(
+                                      children: [
+                                        const Text(
+                                          'Temporary chat',
+                                          style: TextStyle(
+                                            fontSize: 22,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 8),
+                                        Text(
+                                          'This chat won’t appear in your history. Your provider may retain messages.',
+                                          style: TextStyle(
+                                            color: muted,
+                                            fontSize: 15,
+                                          ),
+                                          textAlign: TextAlign.center,
+                                        ),
+                                      ],
+                                    ),
+                                  )
+                                else if (!has && wide)
+                                  const Padding(
+                                    padding: EdgeInsets.only(bottom: 24),
+                                    child: Text(
+                                      'What can I help with?',
+                                      style: TextStyle(
+                                        fontSize: 32,
+                                        fontWeight: FontWeight.w500,
+                                        letterSpacing: -1,
+                                      ),
+                                    ),
+                                  )
+                                else if (!has && !editing && !s.loading)
+                                  suggestions()
+                                else
+                                  const SizedBox(height: 10),
+                                composer(),
                               ],
-                              stops: const [0, .52, 1],
                             ),
                           ),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (!has && !editing && s.temporary)
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    28,
-                                    12,
-                                    28,
-                                    30,
-                                  ),
-                                  child: Column(
-                                    children: [
-                                      const Text(
-                                        'Temporary chat',
-                                        style: TextStyle(
-                                          fontSize: 22,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 8),
-                                      Text(
-                                        'This chat won’t appear in your history. Your provider may retain messages.',
-                                        style: TextStyle(
-                                          color: muted,
-                                          fontSize: 15,
-                                        ),
-                                        textAlign: TextAlign.center,
-                                      ),
-                                    ],
-                                  ),
-                                )
-                              else if (!has && wide)
-                                const Padding(
-                                  padding: EdgeInsets.only(bottom: 24),
-                                  child: Text(
-                                    'What can I help with?',
-                                    style: TextStyle(
-                                      fontSize: 32,
-                                      fontWeight: FontWeight.w500,
-                                      letterSpacing: -1,
-                                    ),
-                                  ),
-                                )
-                              else if (!has && !editing && !s.loading)
-                                suggestions()
-                              else
-                                const SizedBox(height: 10),
-                              composer(),
-                            ],
-                          ),
                         ),
                       ),
-                    ),
-                    if (wide && !has && !editing && !s.temporary)
-                      Wrap(
-                        alignment: WrapAlignment.center,
-                        spacing: 10,
-                        children: [
-                          ActionChip(
-                            avatar: const Icon(C.waveform, size: 18),
-                            label: const Text('Voice chat'),
-                            onPressed: () => useVoice(),
-                          ),
-                          ActionChip(
-                            avatar: const Icon(C.paperclip, size: 18),
-                            label: const Text('Add a document'),
-                            onPressed: addFile,
-                          ),
-                          ActionChip(
-                            avatar: const Icon(C.square_grid_2x2, size: 18),
-                            label: const Text('Models and agents'),
-                            onPressed: picker,
-                          ),
-                        ],
-                      ),
-                  ],
+                      if (wide && !has && !editing && !s.temporary)
+                        Wrap(
+                          alignment: WrapAlignment.center,
+                          spacing: 10,
+                          children: [
+                            ActionChip(
+                              avatar: const Icon(C.waveform, size: 18),
+                              label: const Text('Voice chat'),
+                              onPressed: () => useVoice(),
+                            ),
+                            ActionChip(
+                              avatar: const Icon(C.paperclip, size: 18),
+                              label: const Text('Add a document'),
+                              onPressed: addFile,
+                            ),
+                            ActionChip(
+                              avatar: const Icon(C.square_grid_2x2, size: 18),
+                              label: const Text('Models and agents'),
+                              onPressed: picker,
+                            ),
+                          ],
+                        ),
+                    ],
+                  ),
                 ),
               ),
-            ),
           ],
         ),
       ),
@@ -1559,8 +1751,12 @@ class _ChatViewState extends State<ChatView>
                       final t = slide.value;
                       return Stack(
                         children: [
+                          // Keys keep the pane mounted when the sidebar
+                          // leaves the stack; otherwise closing the drawer
+                          // rebuilds the chat and resets its scroll position.
                           if (t > 0)
                             Positioned(
+                              key: const ValueKey('sidebar'),
                               left: 0,
                               top: 0,
                               bottom: 0,
@@ -1572,6 +1768,7 @@ class _ChatViewState extends State<ChatView>
                               ),
                             ),
                           Positioned(
+                            key: const ValueKey('pane'),
                             top: 0,
                             bottom: 0,
                             left: width * t,
@@ -1621,6 +1818,7 @@ class _ChatViewState extends State<ChatView>
                           ),
                           if (t == 0)
                             Positioned(
+                              key: const ValueKey('edge'),
                               top: 0,
                               left: 0,
                               bottom: 0,

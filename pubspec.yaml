@@ -24,6 +24,7 @@ dependencies:
   http: ^1.7.0
   image_picker: ^1.2.4
   llamadart: 0.35.0
+  markdown: ^7.4.0
   material_ui: ^1.1.0
   path_provider: ^2.1.7
   share_plus: ^13.3.1

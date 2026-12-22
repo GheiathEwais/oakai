@@ -1,0 +1,83 @@
+# Oakai feature tracker
+
+Updated 2026-12-21 17:40 MST. This is the task ledger for reaching parity with the ChatGPT iOS Mobbin export (screens 001–491; per-screen notes in [docs/](docs/)), with Settings → AI as Oakai's own addition. [CHECKPOINT.md](CHECKPOINT.md) holds the evidence log for the six project-plan steps, and [HAND_OFF.md](HAND_OFF.md) has resume instructions.
+
+**Out of scope (owner decision, 2026-12-21):** subscription, plan comparison, pricing and billing screens (177–180, subscription management, billing-tied usage limits). **Proposed out of scope, awaiting the owner:** age and identity verification (010–011, 435–444) and video contribution consent (170).
+
+**States:** READY → IN_PROGRESS → IMPLEMENTED → IN_VERIFICATION → VERIFIED, plus BLOCKED (with reason) and DEFERRED (with decision). VERIFIED requires on-screen evidence on Android, plus web where applicable, and passing checks. Writing the code alone is not enough.
+
+**Strict completion:** 0 / 31 required tasks VERIFIED. Group D (remote coding) is counted separately as an optional milestone.
+
+## Built so far (baseline before this tracker)
+
+| Area | Working today |
+| --- | --- |
+| Sign-in | Welcome, email/password log in and sign up, forgot password, Oakai branding, log out |
+| Chat | Growing composer, streaming Markdown replies, stop, retry/regenerate, copy, ratings, share text, branch, temporary chat, suggestions, model/agent picker |
+| Attachments | Text and Markdown files sent with the turn |
+| Voice | Voice chat screen, dictation, read aloud, privacy notice, microphone-denial remedy |
+| Sidebar and history | Recents, pin, rename, archive, delete, search across reply and document text, archived chats |
+| Library | Basic document list and search |
+| Settings | Profile name and photo, appearance, accent color, archive, log out |
+| Settings → AI | Multiple provider connections (Bedrock, OpenAI, Anthropic, Gemini, LM Studio), model discovery, agents with instructions and files, device default model, local GGUF models (Hugging Face search, download, import, run) |
+| Sync | Device-only chats until opted in per chat; private per account |
+
+## Group A — app-only, buildable with current providers
+
+| ID | Task | Screens | State | Acceptance | Evidence |
+| --- | --- | --- | --- | --- | --- |
+| A1 | Find in chat: match bar, count, highlight, next and previous | 047–048 | IN_VERIFICATION | Case-insensitive matches highlighted in user and assistant text. Count and position shown. Next and previous scroll to each match. Empty and no-match states shown. Closing clears highlights. | Android verified 17:33: pill replaces header and the composer hides; "2 of 2" starts at the latest match; previous gives "1 of 2"; Markdown and user-bubble highlights; "No results"; scrolls into a 60-line reply and back to the first turn; close restores the header and composer. Screenshots qa-find-*.png. Unit tests test/find_in_chat_test.dart (6). Web pending. |
+| A2 | Photos and camera in the composer; ask about an image | 053–065 | READY | Camera and gallery with permission and denial states. Thumbnail preview and removal. The image reaches a vision-capable model through the gateway and the model answers about it. Non-vision models block sending with a clear reason. Full-screen viewer. | |
+| A3 | PDF and more document types: extraction, preview, citations | 066–070, 044–046 | READY | PDF text extracted on device with size limits. Preview sheet. Unsupported or scanned files explained. The model answers from the PDF. | |
+| A4 | Read-aloud controls: pause, resume, seek, speed | 026–029 | READY | Playback bar with pause and resume, progress, ±10 s or sentence seek, and speed. Stops on navigation. | |
+| A5 | Voice and language settings | 162–166 | READY | Lists the device's real voices and languages. The choice persists and applies to read aloud and dictation. | |
+| A6 | Voice session summary and feedback | 167–169, 171 | READY | Ending a voice session shows elapsed time and an optional rating. Spoken turns are marked in the chat. | |
+| A7 | Projects (personal): create, icon and color, rename, delete | 200–212, 248–254, 263 | READY | Project index with empty and search states. Create with validation, choose an icon and color, pin, rename and delete with confirmation. Persists locally, and through sync when opted in. | |
+| A8 | Project chats, sources and instructions | 205–207, 217–239, 255–257 | READY | New chat inside a project uses the project instructions and sources. Sources tab: add file, text or library item, and remove. Chats and Sources tabs. | |
+| A9 | Project-only memory scope | 213–216 | READY | Project chats use only project context when project-only is selected. Verified with two chats in different projects. | |
+| A10 | Library notes editor with AI revisions | 191–194 | READY | Create, edit, undo and redo a note. Ask the selected model for a revision and accept or reject the proposed change. | |
+| A11 | Library folders and grid/list layouts | 186–190, 195–199 | READY | Folder create with validation, move items, grid and list toggle that keeps the filter, type and date shown. | |
+| A12 | Personalization: style and traits | 445–447 | READY | Style, warmth, enthusiasm, structure and emoji preferences persist and change a new chat's system instructions. | |
+| A13 | Custom instructions and memory controls | 448–450 | READY | About-you and response instructions apply to every chat. Saved memories can be listed, deleted and turned off. Temporary chat ignores them. | |
+| A14 | Per-feature personalization toggles | 451–453 | READY | Toggles for search, canvas and voice that hide or disable those features, persisted. | |
+| A15 | Settings gaps: language, haptics, help, version | 424–427 | READY | App language selector (where localized), haptics toggle, help and policy links, app version and build. | |
+| A16 | Profile photo crop and framing | 431–434 | READY | Crop and zoom before saving, on Android and web. | |
+| A17 | Archive view polish: read-only chat, unarchive | 457–462 | READY | Dated list, search, read-only reader, restore with confirmation, restored entry returns to the sidebar. | |
+| A18 | Message details: created time, earlier answer variants | 024–025, 030–033 | READY | Response options show the time. Regenerated answers keep earlier variants, browsable with ‹ 1/2 ›. | |
+| A19 | Sidebar and search completion | 181–182, 185, 417–423 | READY | Pinned section, conversation long-press preview, project results in search, empty states. | |
+| A20 | Motion and visual polish | all | READY | Sheet, drawer and route transitions, composer growth, streaming fade, voice orb, haptics, side-by-side comparison with references on the handset, light and dark. | |
+| A21 | Accessibility pass | all | READY | 48 dp touch targets where the layout allows, semantics labels and states, text scaling to 200 %, contrast in both themes. | |
+
+## Group B — needs a provider capability (owner is setting these up)
+
+| ID | Task | Screens | State | Needs |
+| --- | --- | --- | --- | --- |
+| B1 | Image generation, styles and gallery | 072–076, 183–184 | BLOCKED | Image generation model |
+| B2 | Image editing: comment, resize, remove area, sketch, stickers | 077–118 | BLOCKED | Image editing model |
+| B3 | Web search with inline sources | 140–146 | BLOCKED | Search tool (provider-native or search API) |
+| B4 | Deep research: plan, progress, report, export | 120–139 | BLOCKED | Search tool plus a long-running job runner |
+| B5 | Natural voices and real-time voice | 156–161 | BLOCKED | Provider TTS or real-time voice model |
+
+## Group C — needs new services or an owner decision
+
+| ID | Task | Screens | State | Needs |
+| --- | --- | --- | --- | --- |
+| C1 | Shareable chat links with preview and revocation | 036–041 | BLOCKED | Hosting approval and access rules |
+| C2 | Shared projects: invites, roles, link access | 240–250 | BLOCKED | Invite email service and cross-account rules |
+| C3 | Scheduled tasks and notifications | 265–284 | BLOCKED | Server scheduler and push (billable; approval) |
+| C4 | Connected apps directory and consent | 285–312 | BLOCKED | Per-service OAuth registration |
+| C5 | Public agent directory | 313–330 | BLOCKED | Publishing and moderation decision |
+| C6 | Security: MFA, passkeys, device approval, email codes | 005, 008–009, 454–456, 482, 487–488 | BLOCKED | Firebase Identity Platform features (may be billable) |
+| C7 | Bug reporting with screenshot consent | 258–262, 474–479 | BLOCKED | A report destination |
+| C8 | Android home-screen widgets | 491 | BLOCKED | Decision on entry points |
+| C9 | Onboarding extras: biometrics, notifications, intros | 012–015 | BLOCKED | Depends on C3, C6, B1 |
+| C10 | Additional sign-in providers | 001–004, 481 | BLOCKED | Google or Apple sign-in registration |
+
+## Group D — optional milestone: remote coding against a desktop (331–416, about 85 screens)
+
+Not started. This is essentially a separate product: desktop pairing, a job runner, diffs and approvals. It will be scoped with the owner after Groups A–C.
+
+## Log
+
+- 2026-12-21: Tracker created from the docs/ coverage review. Started A1.
+- 2026-12-21 17:40: A1 implemented and verified on Android (web pending). Fixed along the way: (1) replies written one item per line were joined into one paragraph; soft line breaks are now kept. (2) Reopening a chat landed at the top, because the unkeyed drawer Stack rebuilt the chat pane each time the drawer closed; the stack children are now keyed and the jump to the end retries until layout settles. Bedrock usage this session: 3 short generations. Next: A2.
