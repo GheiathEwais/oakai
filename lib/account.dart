@@ -541,7 +541,36 @@ class _AccountScreenState extends State<AccountScreen> {
             ],
           ),
           _Group(
+            title: 'Support',
             children: [
+              _Row(
+                icon: Icons.help_outline_rounded,
+                label: 'Help center',
+                onTap: () => launchUrl(Uri.parse('https://oakai.app/help')),
+              ),
+              _Row(
+                icon: Icons.privacy_tip_outlined,
+                label: 'Privacy policy',
+                onTap: () => launchUrl(Uri.parse('https://oakai.app/privacy')),
+              ),
+              _Row(
+                icon: Icons.description_outlined,
+                label: 'Terms of service',
+                onTap: () => launchUrl(Uri.parse('https://oakai.app/terms')),
+              ),
+            ],
+          ),
+          _Group(
+            children: [
+              _Row(
+                icon: Icons.info_outline_rounded,
+                label: 'Version',
+                trailing: Text(
+                  '0.2.0',
+                  style: _rowText.copyWith(color: _muted(context)),
+                ),
+                onTap: null,
+              ),
               _Row(
                 icon: Icons.logout_rounded,
                 label: _signingOut ? 'Logging out…' : 'Log out',
