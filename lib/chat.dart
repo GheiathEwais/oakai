@@ -1633,6 +1633,7 @@ class _ChatViewState extends State<ChatView>
                       if (mounted) toEnd();
                     }
                     if (value == 'models') picker();
+                    if (value == 'details') _showMessageDetails(m);
                   },
                   itemBuilder: (_) => [
                     PopupMenuItem(
@@ -1652,6 +1653,10 @@ class _ChatViewState extends State<ChatView>
                         enabled: s.selected != null && !s.sending,
                         child: const Text('Branch in new chat'),
                       ),
+                    const PopupMenuItem(
+                      value: 'details',
+                      child: Text('Message details'),
+                    ),
                   ],
                   child: SizedBox.square(
                     dimension: 34,
@@ -1664,6 +1669,83 @@ class _ChatViewState extends State<ChatView>
         ],
         const SizedBox(height: 12),
       ],
+    );
+  }
+
+  void _showMessageDetails(Data m) {
+    final colors = Theme.of(context).colorScheme;
+    final model = m['model'] as String?;
+    final role = m['role'] as String? ?? 'unknown';
+    final text = m['text'] as String? ?? '';
+    final thinking = m['thinking'] as String?;
+    final images = m['images'] as List?;
+    final files = m['files'] as List?;
+    final rating = m['rating'] as int?;
+
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Message details',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w600,
+                  color: colors.onSurface,
+                ),
+              ),
+              const SizedBox(height: 16),
+              _DetailRow(
+                label: 'Role',
+                value: role == 'user' ? 'You' : 'Assistant',
+                colors: colors,
+              ),
+              if (model != null)
+                _DetailRow(label: 'Model', value: model, colors: colors),
+              _DetailRow(
+                label: 'Characters',
+                value: '${text.length}',
+                colors: colors,
+              ),
+              _DetailRow(
+                label: 'Words',
+                value: '${text.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).length}',
+                colors: colors,
+              ),
+              if (thinking != null && thinking.isNotEmpty)
+                _DetailRow(
+                  label: 'Thinking',
+                  value: '${thinking.length} chars',
+                  colors: colors,
+                ),
+              if (images != null && images.isNotEmpty)
+                _DetailRow(
+                  label: 'Images',
+                  value: '${images.length}',
+                  colors: colors,
+                ),
+              if (files != null && files.isNotEmpty)
+                _DetailRow(
+                  label: 'Attachments',
+                  value: '${files.length}',
+                  colors: colors,
+                ),
+              if (rating != null)
+                _DetailRow(
+                  label: 'Feedback',
+                  value: rating == 1 ? 'Helpful' : 'Not helpful',
+                  colors: colors,
+                ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -2745,6 +2827,49 @@ class _CodeButton extends StatelessWidget {
             style: TextStyle(
               fontSize: 12,
               color: colors.onSurface.withValues(alpha: .6),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DetailRow extends StatelessWidget {
+  const _DetailRow({
+    required this.label,
+    required this.value,
+    required this.colors,
+  });
+  final String label;
+  final String value;
+  final ColorScheme colors;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        children: [
+          Expanded(
+            flex: 2,
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 14,
+                color: colors.onSurface.withValues(alpha: .6),
+              ),
+            ),
+          ),
+          Expanded(
+            flex: 3,
+            child: Text(
+              value,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+                color: colors.onSurface,
+              ),
             ),
           ),
         ],
