@@ -8,7 +8,7 @@ import { initializeApp, cert } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
 import { env, check, lm, aws, listLocal, streamLocal, openSecret, seal, reserveTest, reserveCloud } from './local.mjs';
-import { listBedrock, streamBedrock } from './bedrock.mjs';
+import { listBedrock, streamBedrock, generateBedrockImage } from './bedrock.mjs';
 import { cloudDefaults, listCloud, streamCloud, generateImage, synthesizeSpeech } from './cloud.mjs';
 import { pickTools } from './catalog.mjs';
 import { SHAPES, MAX_SPEECH_CHARS } from './media.mjs';
@@ -53,7 +53,7 @@ async function describe(config,signal) {
   const rows = await list(config,signal);
   // Media tools (image, speech, ...) are chosen from the same catalog; only
   // chat models appear in the model picker.
-  const tools = ['openai','gemini','anthropic'].includes(config.type) ? pickTools(rows) : {};
+  const tools = ['openai','gemini','anthropic','bedrock'].includes(config.type) ? pickTools(rows) : {};
   let models = rows.filter(m=>!m.kind||m.kind==='chat');
   if(config.managed && config.type==='bedrock') models=models.filter(m=>m.id===config.modelId);
   const distinct=new Map();
@@ -82,7 +82,7 @@ async function toolFor(uid,kind,preferId,overrideId,signal){
   // If there's an explicit override for this tool kind, use only that connection.
   if(overrideId && allConfigs.has(overrideId)){
     const config=await lookup(uid,overrideId).catch(()=>null);
-    if(config&&['openai','gemini'].includes(config.type)){
+    if(config&&['openai','gemini','bedrock'].includes(config.type)){
       let meta=config.managed?ownerCache.get(config.id):config;
       if(!meta?.tools){
         meta=await describe(config,signal).catch(()=>null);
@@ -98,17 +98,17 @@ async function toolFor(uid,kind,preferId,overrideId,signal){
   const preferredType=preferredConfig?.type;
 
   // Only look at connections of the SAME provider type as the chat's connection.
-  // Anthropic and Bedrock don't have image/speech APIs, so they get NO_TOOL.
+  // Anthropic doesn't have image/speech APIs, so they get NO_TOOL.
   const candidates=[...allConfigs.keys()].filter(id=>{
     const c=allConfigs.get(id);
     const type=c.type||(c.box?'vault':null);
-    return ['openai','gemini'].includes(type)&&(!preferredType||type===preferredType);
+    return ['openai','gemini','bedrock'].includes(type)&&(!preferredType||type===preferredType);
   });
   candidates.sort((a,b)=>(b===preferId)-(a===preferId));
 
   for(const id of candidates){
     const config=await lookup(uid,id).catch(()=>null);
-    if(!config||!['openai','gemini'].includes(config.type))continue;
+    if(!config||!['openai','gemini','bedrock'].includes(config.type))continue;
     let meta=config.managed?ownerCache.get(config.id):config;
     if(!meta?.tools){
       meta=await describe(config,signal).catch(()=>null);
@@ -130,16 +130,23 @@ async function image(uid,body,signal,res){
   const images=parseImages(sources);
   const overrides=await getToolOverrides(uid);
   const {config,model}=await toolFor(uid,'image',connectionId,overrides.image,signal);
-  const settle=reserveCloud(config,config.type==='openai'?250000:150000);
   const styledPrompt=style&&style!=='auto'?`Style: ${style}. ${prompt}`:prompt;
-  const result=await generateImage(config,model,{prompt:styledPrompt,images,shape},signal);
-  const u=result.usage;
-  if(config.type==='openai'&&u){
-    const d=u.input_tokens_details||{};
-    settle(Math.ceil((d.text_tokens??u.input_tokens??0)*OPENAI_IMAGE_PRICE.text+(d.image_tokens??0)*OPENAI_IMAGE_PRICE.image+(u.output_tokens??0)*OPENAI_IMAGE_PRICE.output));
+  let result;
+  if(config.type==='bedrock'){
+    // Bedrock image models (Titan, Stability) use InvokeModel, not ConverseStream
+    const {width,height}=SHAPES[shape]||SHAPES.square;
+    result=await generateBedrockImage(config,model,{prompt:styledPrompt,width,height},signal);
+  }else{
+    const settle=reserveCloud(config,config.type==='openai'?250000:150000);
+    result=await generateImage(config,model,{prompt:styledPrompt,images,shape},signal);
+    const u=result.usage;
+    if(config.type==='openai'&&u){
+      const d=u.input_tokens_details||{};
+      settle(Math.ceil((d.text_tokens??u.input_tokens??0)*OPENAI_IMAGE_PRICE.text+(d.image_tokens??0)*OPENAI_IMAGE_PRICE.image+(u.output_tokens??0)*OPENAI_IMAGE_PRICE.output));
+    }
+    // Gemini bills a flat per-image price (1K, standard tier, 2026-12 pricing page).
+    if(config.type==='gemini')settle(result.images.length?(/pro-image/.test(model)?134000:34000):Math.min(150000,Math.ceil((result.usage?.totalTokenCount??0)*3)));
   }
-  // Gemini bills a flat per-image price (1K, standard tier, 2026-12 pricing page).
-  if(config.type==='gemini')settle(result.images.length?(/pro-image/.test(model)?134000:34000):Math.min(150000,Math.ceil((result.usage?.totalTokenCount??0)*3)));
   check(result.images.length>0,result.text?'IMAGE_REFUSED':'NO_IMAGE');
   reply(res,200,{images:result.images.slice(0,1),text:result.text,model,provider:config.name,connectionId:config.id});
 }

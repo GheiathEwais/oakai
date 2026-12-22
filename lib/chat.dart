@@ -8,6 +8,7 @@ import 'package:flutter/rendering.dart'
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:markdown/markdown.dart' as md;
 import 'package:url_launcher/url_launcher.dart';
 
 import 'session.dart';
@@ -1488,7 +1489,10 @@ class _ChatViewState extends State<ChatView>
         MarkdownBody(
           data: hit == null ? text : markFindMatch(text, hit.start, hit.end),
           inlineSyntaxes: [findMarkSyntax],
-          builders: {'findmark': FindMarkBuilder(colors.brightness)},
+          builders: {
+            'findmark': FindMarkBuilder(colors.brightness),
+            'pre': CodeBlockBuilder(colors: colors, notice: notice),
+          },
           // Models put one item per line without Markdown hard breaks; keep
           // those lines apart as ChatGPT does instead of joining them.
           softLineBreak: true,
@@ -2545,6 +2549,164 @@ class _ThinkingBlockState extends State<ThinkingBlock> {
                 ),
               ),
             ),
+        ],
+      ),
+    );
+  }
+}
+
+class CodeBlockBuilder extends MarkdownElementBuilder {
+  CodeBlockBuilder({required this.colors, required this.notice});
+  final ColorScheme colors;
+  final void Function(String) notice;
+
+  @override
+  Widget? visitElementAfterWithContext(
+    BuildContext context,
+    md.Element element,
+    TextStyle? preferredStyle,
+    TextStyle? parentStyle,
+  ) {
+    final code = element.textContent;
+    final language = element.attributes['class']?.replaceFirst('language-', '') ?? '';
+    final lines = code.split('\n').length;
+    final isLarge = lines > 15;
+
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 8),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainer,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colors.outlineVariant.withValues(alpha: .3)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: colors.surfaceContainerHighest.withValues(alpha: .5),
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(11)),
+            ),
+            child: Row(
+              children: [
+                if (language.isNotEmpty)
+                  Text(
+                    language,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: colors.onSurface.withValues(alpha: .6),
+                    ),
+                  ),
+                const Spacer(),
+                _CodeButton(
+                  icon: C.doc_on_doc,
+                  label: 'Copy',
+                  onTap: () {
+                    Clipboard.setData(ClipboardData(text: code));
+                    notice('Code copied');
+                  },
+                  colors: colors,
+                ),
+                if (isLarge) ...[
+                  const SizedBox(width: 8),
+                  _CodeButton(
+                    icon: C.arrow_down_to_line,
+                    label: 'Download',
+                    onTap: () {
+                      final ext = _languageExtension(language);
+                      final name = 'code.$ext';
+                      SharePlus.instance.share(
+                        ShareParams(
+                          files: [
+                            XFile.fromData(
+                              Uint8List.fromList(utf8.encode(code)),
+                              name: name,
+                              mimeType: 'text/plain',
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                    colors: colors,
+                  ),
+                ],
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: SelectableText(
+              code.trimRight(),
+              style: TextStyle(
+                fontFamily: 'monospace',
+                fontSize: 13,
+                height: 1.5,
+                color: colors.onSurface,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static String _languageExtension(String lang) => switch (lang.toLowerCase()) {
+    'python' || 'py' => 'py',
+    'javascript' || 'js' => 'js',
+    'typescript' || 'ts' => 'ts',
+    'java' => 'java',
+    'kotlin' || 'kt' => 'kt',
+    'swift' => 'swift',
+    'dart' => 'dart',
+    'go' => 'go',
+    'rust' || 'rs' => 'rs',
+    'c' => 'c',
+    'cpp' || 'c++' => 'cpp',
+    'csharp' || 'c#' || 'cs' => 'cs',
+    'ruby' || 'rb' => 'rb',
+    'php' => 'php',
+    'html' => 'html',
+    'css' => 'css',
+    'sql' => 'sql',
+    'json' => 'json',
+    'yaml' || 'yml' => 'yaml',
+    'xml' => 'xml',
+    'bash' || 'sh' || 'shell' => 'sh',
+    'markdown' || 'md' => 'md',
+    _ => 'txt',
+  };
+}
+
+class _CodeButton extends StatelessWidget {
+  const _CodeButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    required this.colors,
+  });
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final ColorScheme colors;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: colors.onSurface.withValues(alpha: .6)),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              color: colors.onSurface.withValues(alpha: .6),
+            ),
+          ),
         ],
       ),
     );

@@ -2,7 +2,7 @@ import {
   BedrockClient, GetFoundationModelCommand, GetInferenceProfileCommand,
   ListFoundationModelsCommand, ListInferenceProfilesCommand,
 } from '@aws-sdk/client-bedrock';
-import { BedrockRuntimeClient, ConverseStreamCommand } from '@aws-sdk/client-bedrock-runtime';
+import { BedrockRuntimeClient, ConverseStreamCommand, InvokeModelCommand } from '@aws-sdk/client-bedrock-runtime';
 import { bedrockImageBlocks } from './images.mjs';
 
 const messages = {
@@ -16,6 +16,7 @@ const messages = {
   BEDROCK_FILTERED: 'Bedrock filtered this response.',
   BEDROCK_STREAM: 'Bedrock did not finish a text response.',
   BEDROCK_UNAVAILABLE: 'Unable to reach the Bedrock service.',
+  BEDROCK_IMAGE: 'The image model did not return a valid image.',
   ABORT_ERR: 'Request cancelled.',
 };
 
@@ -295,6 +296,50 @@ export async function* streamBedrock(config, request) {
   } catch (error) { throw safeError(error, signal); }
   finally {
     control.destroy();
+    runtime?.destroy();
+  }
+}
+
+export async function generateBedrockImage(config, model, { prompt, width = 1024, height = 1024 }, signal) {
+  const isTitan = model.startsWith('amazon.titan-image');
+  const body = isTitan
+    ? {
+        taskType: 'TEXT_IMAGE',
+        textToImageParams: { text: prompt },
+        imageGenerationConfig: {
+          numberOfImages: 1,
+          quality: 'standard',
+          height,
+          width,
+          seed: Math.floor(Math.random() * 2147483647),
+        },
+      }
+    : { prompt };
+
+  let runtime;
+  try {
+    signal?.throwIfAborted();
+    runtime = new BedrockRuntimeClient(bedrockOptions(config, true));
+    const response = await runtime.send(
+      new InvokeModelCommand({
+        modelId: model,
+        body: JSON.stringify(body),
+        contentType: 'application/json',
+        accept: 'application/json',
+      }),
+      { abortSignal: signal }
+    );
+    const result = JSON.parse(new TextDecoder().decode(response.body));
+    if (!Array.isArray(result.images) || !result.images.length) {
+      throw new BedrockError('BEDROCK_IMAGE');
+    }
+    return {
+      images: result.images.map(b64 => Buffer.from(b64, 'base64')),
+      model,
+    };
+  } catch (error) {
+    throw safeError(error, signal);
+  } finally {
     runtime?.destroy();
   }
 }
