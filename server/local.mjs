@@ -44,6 +44,32 @@ export function reserveTest(config, input) {
   renameSync(file+'.new',file);
 }
 
+// The owner's OpenAI, Anthropic and Gemini keys share one development cap
+// (US$1 combined). Any connection that reuses one of those keys, including a
+// test user's, reserves an upper estimate first and settles to the reported
+// usage afterwards (which can be higher), so a failed or cancelled call still
+// counts its reserve.
+const ownerKeys=new Set([env.OPENAI_API_KEY,env.ANTHROPIC_API_KEY,env.GEMINI_API_KEY].filter(Boolean));
+const cloudLedger=join(configDir,'cloud-reservations.json');
+function ledger(update){
+  const previous=existsSync(cloudLedger)?JSON.parse(readFileSync(cloudLedger,'utf8')):{microUSD:0,calls:0};
+  check(Number.isSafeInteger(previous.microUSD)&&previous.microUSD>=0,'TEST_BUDGET');
+  const next=update(previous);
+  writeFileSync(cloudLedger+'.new',JSON.stringify(next));
+  renameSync(cloudLedger+'.new',cloudLedger);
+}
+export function reserveCloud(config,amount){
+  if(!ownerKeys.has(config.token))return ()=>{};
+  check(Number.isSafeInteger(amount)&&amount>0,'TEST_POLICY');
+  ledger(p=>{check(p.microUSD+amount<=1000000,'TEST_BUDGET');return {microUSD:p.microUSD+amount,calls:p.calls+1}});
+  let settled=false;
+  return actual=>{
+    if(settled||!Number.isSafeInteger(actual)||actual<0)return;
+    settled=true;
+    ledger(p=>({...p,microUSD:Math.max(0,p.microUSD-amount+actual)}));
+  };
+}
+
 let key;
 function readKey() {
   if (key) return key;

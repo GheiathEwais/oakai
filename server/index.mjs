@@ -7,9 +7,11 @@ import { once } from 'node:events';
 import { initializeApp, cert } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
-import { env, check, lm, aws, listLocal, streamLocal, openSecret, seal, reserveTest } from './local.mjs';
+import { env, check, lm, aws, listLocal, streamLocal, openSecret, seal, reserveTest, reserveCloud } from './local.mjs';
 import { listBedrock, streamBedrock } from './bedrock.mjs';
-import { cloudDefaults, listCloud, streamCloud } from './cloud.mjs';
+import { cloudDefaults, listCloud, streamCloud, generateImage, synthesizeSpeech } from './cloud.mjs';
+import { pickTools } from './catalog.mjs';
+import { SHAPES, MAX_SPEECH_CHARS } from './media.mjs';
 import { MAX_BODY_BYTES, MAX_IMAGES_PER_CHAT, parseImages } from './images.mjs';
 
 const account=JSON.parse(readFileSync(env.GOOGLE_APPLICATION_CREDENTIALS,'utf8'));
@@ -34,7 +36,7 @@ function serve(path,res) {
 }
 function clean(c) {
   return {id:c.id,name:c.name,type:c.type,region:c.region||'',modelId:c.modelId||'',
-    allowCrossRegion:!!c.allowCrossRegion,managed:!!c.managed,models:c.models||[]};
+    allowCrossRegion:!!c.allowCrossRegion,managed:!!c.managed,models:c.models||[],tools:c.tools||{}};
 }
 async function lookup(uid,id) {
   check(typeof id==='string'&&/^[a-z0-9-]{1,64}$/.test(id));
@@ -48,19 +50,74 @@ async function lookup(uid,id) {
 const ownerCache=new Map();
 async function describe(config,signal) {
   const list=config.type==='lmstudio'?listLocal:config.type==='bedrock'?listBedrock:listCloud;
-  let models = await list(config,signal);
+  const rows = await list(config,signal);
+  // Media tools (image, speech, ...) are chosen from the same catalog; only
+  // chat models appear in the model picker.
+  const tools = ['openai','gemini','anthropic'].includes(config.type) ? pickTools(rows) : {};
+  let models = rows.filter(m=>!m.kind||m.kind==='chat');
   if(config.managed && config.type==='bedrock') models=models.filter(m=>m.id===config.modelId);
   const distinct=new Map();
   for(const m of models) {
     const available=m.available!==false && m.streaming!==false && (!m.crossRegion||config.allowCrossRegion);
     distinct.set(m.id,{id:m.id,name:m.name||m.id,crossRegion:!!m.crossRegion,available,
+      ...(m.vision!=null?{vision:m.vision}:{}),...(m.search?{search:true}:{}),...(m.retiring?{retiring:true}:{}),
       enabled:available && (config.modelId? m.id===config.modelId : m.enabled!==false)});
   }
   check(distinct.size>0,'NO_MODELS');
   if(config.modelId)check(distinct.has(config.modelId),'MODEL_MISSING');
-  const result=clean({...config,models:[...distinct.values()]});
+  const result=clean({...config,models:[...distinct.values()],tools});
   if(config.managed)ownerCache.set(config.id,result);
   return result;
+}
+// Picks the connection and model for a media task: the chat's own
+// connection first, then any other connection the user has that offers it.
+async function toolFor(uid,kind,preferId,signal){
+  const managedList=managed(uid);
+  const snap=await vault(uid).get();
+  const candidates=[...managedList.map(c=>c.id),...snap.docs.map(d=>d.id)];
+  candidates.sort((a,b)=>(b===preferId)-(a===preferId));
+  for(const id of candidates){
+    const config=await lookup(uid,id).catch(()=>null);
+    if(!config||!['openai','gemini'].includes(config.type))continue;
+    let meta=config.managed?ownerCache.get(config.id):config;
+    if(!meta?.tools){
+      meta=await describe(config,signal).catch(()=>null);
+      if(meta&&!config.managed)await vault(uid).doc(id).update({models:meta.models,tools:meta.tools});
+    }
+    if(meta?.tools?.[kind])return {config,model:meta.tools[kind]};
+  }
+  check(false,'NO_TOOL');
+}
+const OPENAI_IMAGE_PRICE={text:5,image:8,output:30}; // micro-USD per token
+async function image(uid,body,signal,res){
+  const {connectionId,prompt,images:sources,shape='square'}=body;
+  check(typeof prompt==='string'&&prompt.trim().length>0&&prompt.length<=4000&&Object.hasOwn(SHAPES,shape));
+  const images=parseImages(sources);
+  const {config,model}=await toolFor(uid,'image',connectionId,signal);
+  const settle=reserveCloud(config,config.type==='openai'?250000:150000);
+  const result=await generateImage(config,model,{prompt,images,shape},signal);
+  const u=result.usage;
+  if(config.type==='openai'&&u){
+    const d=u.input_tokens_details||{};
+    settle(Math.ceil((d.text_tokens??u.input_tokens??0)*OPENAI_IMAGE_PRICE.text+(d.image_tokens??0)*OPENAI_IMAGE_PRICE.image+(u.output_tokens??0)*OPENAI_IMAGE_PRICE.output));
+  }
+  // Gemini bills a flat per-image price (1K, standard tier, 2026-12 pricing page).
+  if(config.type==='gemini')settle(result.images.length?(/pro-image/.test(model)?134000:34000):Math.min(150000,Math.ceil((result.usage?.totalTokenCount??0)*3)));
+  check(result.images.length>0,result.text?'IMAGE_REFUSED':'NO_IMAGE');
+  reply(res,200,{images:result.images.slice(0,1),text:result.text,model,provider:config.name,connectionId:config.id});
+}
+async function speech(uid,body,signal,res){
+  const {connectionId,text,voice}=body;
+  check(typeof text==='string'&&text.trim().length>0&&text.length<=MAX_SPEECH_CHARS);
+  check(voice==null||typeof voice==='string'&&voice.length<=40);
+  const {config,model}=await toolFor(uid,'speech',connectionId,signal);
+  // About 25 micro-USD per character bounds both providers' speech output.
+  const settle=reserveCloud(config,Math.max(1000,25*text.length));
+  const out=await synthesizeSpeech(config,model,{text,voice},signal);
+  // Gemini reports tokens: text in at 0.5 and audio out at 9 micro-USD each.
+  if(out.usage)settle(Math.ceil((out.usage.promptTokenCount??0)*0.5+(out.usage.candidatesTokenCount??0)*9));
+  res.writeHead(200,{'Content-Type':out.mime,'Cache-Control':'no-store','X-Oakai-Model':model,'X-Oakai-Voice':out.voice});
+  res.end(out.audio);
 }
 async function readBody(req,limit=320000) {
   check(req.headers['content-type']?.startsWith('application/json'));
@@ -91,6 +148,11 @@ async function chat(uid,body,signal,res) {
     check(metadata.models.some(m=>m.id===model&&m.available),'MODEL_MISSING');
     const input={messages:items,instructions,model,signal,maxTokens:1024};
     if(c.type==='bedrock'&&c.managed)reserveTest(c,input);
+    // Upper estimate for the owner-key ledger: about 2 micro-USD per input
+    // byte and 40 per output token covers the priciest listed chat models.
+    if(['openai','anthropic','gemini'].includes(c.type)){
+      reserveCloud(c,2*Buffer.byteLength(JSON.stringify([instructions,items.map(m=>m.content)]))+40*input.maxTokens+20000*imageCount);
+    }
     const stream=(c.type==='lmstudio'?streamLocal:c.type==='bedrock'?streamBedrock:streamCloud)(c,input);
     res.writeHead(200,{'Content-Type':'application/x-ndjson','Cache-Control':'no-store','X-Accel-Buffering':'no'});
     res.flushHeaders();
@@ -127,12 +189,14 @@ async function api(req,res,path,signal) {
     return reply(res,200,{connections:[...local,...snap.docs.map(d=>clean(d.data()))]});
   }
   check(req.method==='POST','NOT_FOUND');
-  const data=await readBody(req,path==='/api/chat'?MAX_BODY_BYTES:320000);
+  const data=await readBody(req,['/api/chat','/api/image'].includes(path)?MAX_BODY_BYTES:320000);
   if(path==='/api/chat')return chat(uid,data,signal,res);
+  if(path==='/api/image')return image(uid,data,signal,res);
+  if(path==='/api/speech')return speech(uid,data,signal,res);
   if(path==='/api/refresh') {
     const config=await lookup(uid,data.id);
     const result=await describe(config,signal);
-    if(!config.managed)await vault(uid).doc(config.id).update({models:result.models});
+    if(!config.managed)await vault(uid).doc(config.id).update({models:result.models,tools:result.tools});
     return reply(res,200,result);
   }
   if(path==='/api/remove') {

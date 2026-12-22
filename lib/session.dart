@@ -242,6 +242,8 @@ class Session extends ChangeNotifier {
         final obj = jsonDecode(saved);
         device = List<Data>.from(obj['devices']);
         deviceDefault = obj['default'] as String?;
+        naturalVoice = obj['naturalVoice'] == true;
+        voiceName = obj['voiceName'] as String?;
         localChats = List<Data>.from(obj['chats']);
       }
       _vaultReady = true;
@@ -284,6 +286,8 @@ class Session extends ChangeNotifier {
         'devices': nextDevices,
         'chats': nextChats,
         'default': deviceDefault,
+        'naturalVoice': naturalVoice,
+        'voiceName': ?voiceName,
       }),
     );
     device = nextDevices;
@@ -518,7 +522,16 @@ class Session extends ChangeNotifier {
   Future<void> retry() async {
     if (sending || turns.isEmpty) return;
     final pos = turns.lastIndexWhere((m) => m['role'] == 'user');
-    if (pos < 0 || selected == null) return;
+    if (pos < 0) return;
+    if (turns[pos]['tool'] == 'image') {
+      final request = turns[pos];
+      turns = turns.take(pos).toList();
+      return createImage(
+        request['text'],
+        pictures: List<Data>.from(request['images'] ?? []),
+      );
+    }
+    if (selected == null) return;
     await send(
       turns[pos]['text'],
       retryFrom: pos,
@@ -529,11 +542,156 @@ class Session extends ChangeNotifier {
 
   bool _preparing = false;
 
+  /// Reads replies with a provider voice instead of the device voice. Kept
+  /// per device; the reply text goes to the provider that owns the voice.
+  bool naturalVoice = false;
+  String? voiceName;
+  Future<void> setVoice({bool? natural, String? name}) async {
+    final wasNatural = naturalVoice, wasName = voiceName;
+    naturalVoice = natural ?? naturalVoice;
+    voiceName = name ?? voiceName;
+    update();
+    try {
+      await saveLocal();
+    } catch (e) {
+      naturalVoice = wasNatural;
+      voiceName = wasName;
+      problem(e);
+    }
+  }
+
+  /// The connection and model the gateway would use for a media [kind]
+  /// (image, speech, ...): the current chat's connection first.
+  ({Data connection, String model})? tool(String kind) {
+    final preferred = selected?.connection;
+    final ordered = [
+      ...connections.where((c) => c['id'] == preferred),
+      ...connections.where((c) => c['id'] != preferred),
+    ];
+    for (final c in ordered) {
+      final model = (c['tools'] as Map?)?[kind];
+      if (model is String) return (connection: c, model: model);
+    }
+    return null;
+  }
+
+  /// Creates an image from [text]. Attached [pictures] are edited; with none,
+  /// a follow-up edits the chat's latest created image.
+  Future<void> createImage(
+    String text, {
+    List<Data> pictures = const [],
+    String shape = 'square',
+  }) async {
+    text = text.trim();
+    final route = tool('image');
+    if (text.isEmpty || sending || _preparing) return;
+    if (route == null) {
+      try {
+        fail('NO_TOOL');
+      } catch (e) {
+        error = friendly(e);
+      }
+      update();
+      return;
+    }
+    final sources = <Data>[];
+    _preparing = true;
+    try {
+      final ids = pictures.isNotEmpty
+          ? [for (final p in pictures) p['id'] as String]
+          : [
+              for (final m in turns.reversed)
+                if (m['generated'] == 'image')
+                  for (final i in m['images'] as List? ?? const [])
+                    i['id'] as String,
+            ].take(1).toList();
+      for (final id in ids) {
+        final data = await images.get(id);
+        if (data == null) continue;
+        sources.add({'mime': imageMime(data), 'data': base64Encode(data)});
+      }
+    } finally {
+      _preparing = false;
+    }
+    final user = <String, dynamic>{
+      'role': 'user',
+      'text': text,
+      'tool': 'image',
+      if (pictures.isNotEmpty)
+        'images': [
+          for (final p in pictures) {'id': p['id'], 'mime': p['mime']},
+        ],
+    };
+    final chat = <String, dynamic>{
+      'id': home.collection('chats').doc().id,
+      'local': localOnly,
+      'pinned': false,
+      'archived': false,
+      'title': String.fromCharCodes(
+        text.replaceAll(RegExp(r'\s+'), ' ').runes.take(62),
+      ),
+      ...?current,
+      'choice': selected?.id ?? selectedId,
+      'updated': DateTime.now().millisecondsSinceEpoch,
+    };
+    _cancelled = false;
+    sending = true;
+    error = null;
+    currentId = temporary ? null : chat['id'];
+    turns = [...turns, user];
+    final reply = <String, dynamic>{
+      'role': 'assistant',
+      'text': '',
+      'pending': 'image',
+      'model': route.model,
+    };
+    update();
+    var done = false;
+    try {
+      if (!temporary) await _save({...chat, 'messages': turns});
+      if (_cancelled || _disposed) return;
+      turns = [...turns, reply];
+      update();
+      final result = await gateway.image(
+        connectionId: route.connection['id'],
+        prompt: text,
+        images: sources,
+        shape: shape,
+      );
+      if (_cancelled || _disposed) return;
+      final made = (result['images'] as List).cast<Data>().first;
+      final bytes = base64Decode(made['data'] as String);
+      final mime = imageMime(bytes);
+      if (mime == null) fail('NO_IMAGE');
+      final id = await images.put(bytes);
+      reply
+        ..remove('pending')
+        ..['generated'] = 'image'
+        ..['text'] = (result['text'] as String?)?.trim() ?? ''
+        ..['images'] = [
+          {'id': id, 'mime': mime},
+        ]
+        ..['model'] = result['model'] ?? route.model;
+      turns = [...turns];
+      done = true;
+      if (!temporary) await _save({...chat, 'messages': turns});
+    } catch (e) {
+      if (!_cancelled) error = friendly(e);
+    } finally {
+      // The request stays visible so it can be retried or edited.
+      if (!done) turns = [...turns]..remove(reply);
+      sending = false;
+      update();
+    }
+  }
+
   /// Adds base64 pictures to [context] (parallel to [turns]) and returns the
   /// total picture bytes. At most 16 pictures, newest first.
   Future<int> _attachPictures(List<Data> turns, List<Data> context) async {
     var budget = 16, bytes = 0;
     for (var i = turns.length - 1; i >= 0 && budget > 0; i--) {
+      // Providers accept pictures on user turns only.
+      if (turns[i]['role'] != 'user') continue;
       final found = <Data>[];
       for (final p in turns[i]['images'] as List? ?? const []) {
         if (budget == 0) break;

@@ -97,6 +97,104 @@ class _AiSettingsState extends _SettingsState<AiSettings> {
     }
   }
 
+  /// Models the gateway picks per task from each provider's live catalog,
+  /// preferring the chat's own connection.
+  Widget _tools(BuildContext context) {
+    String describe(String kind, {bool ready = true}) {
+      final t = controller.tool(kind);
+      if (t == null) return 'Not available from your connections';
+      final base = '${t.model} · ${t.connection['name']}';
+      return ready ? base : '$base · Oakai support in progress';
+    }
+
+    final speech = controller.tool('speech');
+    final voices = speech == null
+        ? const <String>[]
+        : speech.connection['type'] == 'gemini'
+        ? const [
+            'Kore',
+            'Puck',
+            'Charon',
+            'Aoede',
+            'Fenrir',
+            'Leda',
+            'Orus',
+            'Zephyr',
+          ]
+        : const [
+            'marin',
+            'cedar',
+            'alloy',
+            'ash',
+            'ballad',
+            'coral',
+            'echo',
+            'sage',
+            'shimmer',
+            'verse',
+          ];
+    final voice = voices.contains(controller.voiceName)
+        ? controller.voiceName!
+        : voices.firstOrNull;
+    return _Section(
+      title: 'Tools',
+      note: 'Oakai chooses these from your providers’ current model lists, so new models are picked up when you sync. Natural voice sends reply text to the provider shown.',
+      children: [
+        _Row(
+          title: 'Create images',
+          icon: Icons.brush_outlined,
+          detail: describe('image'),
+        ),
+        _Switch(
+          title: 'Natural voice for Read aloud',
+          value: controller.naturalVoice && speech != null,
+          onChanged: speech == null
+              ? null
+              : (value) => controller.setVoice(natural: value),
+        ),
+        if (speech != null && controller.naturalVoice)
+          _Row(
+            title: 'Voice',
+            icon: Icons.record_voice_over_outlined,
+            detail: '$voice · ${speech.model}',
+            trailing: const Icon(Icons.unfold_more_rounded),
+            onTap: () async {
+              final picked = await showModalBottomSheet<String>(
+                context: context,
+                showDragHandle: true,
+                builder: (ctx) => SafeArea(
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: [
+                      for (final v in voices)
+                        ListTile(
+                          title: Text(v),
+                          trailing: v == voice
+                              ? const Icon(Icons.check_rounded)
+                              : null,
+                          onTap: () => Navigator.pop(ctx, v),
+                        ),
+                    ],
+                  ),
+                ),
+              );
+              if (picked != null) await controller.setVoice(name: picked);
+            },
+          ),
+        _Row(
+          title: 'Live voice',
+          icon: Icons.graphic_eq_rounded,
+          detail: describe('live', ready: false),
+        ),
+        _Row(
+          title: 'Video',
+          icon: Icons.movie_outlined,
+          detail: describe('video', ready: false),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: controller,
@@ -148,6 +246,7 @@ class _AiSettingsState extends _SettingsState<AiSettings> {
               ),
             ],
           ),
+          if (connections.isNotEmpty) _tools(context),
           _Section(
             title: 'On this device',
             children: [

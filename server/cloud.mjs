@@ -1,6 +1,8 @@
 import { check, env } from './local.mjs';
 import { parseCloudStream } from './cloud-stream.mjs';
 import { anthropicTurn, geminiTurn, openaiResponsesTurn } from './images.mjs';
+import { classifyAnthropic, classifyGemini, classifyOpenAI } from './catalog.mjs';
+import { imageRequest, readGeminiAudio, readImageResponse, speechRequest } from './media.mjs';
 
 const services={
   openai:{name:'OpenAI',base:'https://api.openai.com/v1'},
@@ -30,16 +32,41 @@ async function request(c,part,signal,body) {
   return response;
 }
 
+// The whole catalog is classified so media tools can be chosen per task.
+// A pinned modelId only chooses which chat model starts enabled.
 export async function listCloud(c,signal) {
-  const suffix=c.modelId?'/'+encodeURIComponent(c.modelId):c.type==='gemini'?'?pageSize=100':c.type==='anthropic'?'?limit=100':'';
-  const result=await (await request(c,'/models'+suffix,signal)).json();
-  const rows=c.modelId?[result]:(result.data||result.models||[]);
-  return rows.flatMap(m=>{
-    const id=c.modelId||m.id||m.name?.replace(/^models\//,'');
-    if(!id || c.type==='gemini'&&!m.supportedGenerationMethods?.includes('generateContent'))return [];
-    if(c.type==='openai'&&!c.modelId&&(!/^(gpt-|chat-|o[0-9])/.test(id)||/audio|image|realtime|transcribe|tts|search-preview/.test(id)))return [];
-    return [{id,name:m.display_name||m.displayName||id,streaming:true,enabled:!!c.modelId}];
-  });
+  let rows=[];
+  if(c.type==='gemini'){
+    let token='',pages=0;
+    do{
+      const page=await (await request(c,'/models?pageSize=1000'+(token?'&pageToken='+encodeURIComponent(token):''),signal)).json();
+      rows.push(...(page.models||[]).map(m=>classifyGemini(m)));
+      token=page.nextPageToken;
+    }while(token&&++pages<10);
+  }else{
+    const page=await (await request(c,'/models'+(c.type==='anthropic'?'?limit=1000':''),signal)).json();
+    rows=(page.data||[]).map(m=>c.type==='openai'?classifyOpenAI(m):classifyAnthropic(m));
+  }
+  // A pinned id missing from the list (for example a fine-tune) is looked up directly.
+  if(c.modelId&&!rows.some(r=>r.id===c.modelId)){
+    const m=await (await request(c,'/models/'+encodeURIComponent(c.modelId),signal)).json();
+    const row=c.type==='openai'?classifyOpenAI(m):c.type==='anthropic'?classifyAnthropic(m):classifyGemini(m);
+    rows.push({...row,id:c.modelId,kind:row.kind==='other'?'chat':row.kind});
+  }
+  return rows.filter(r=>r.kind!=='other').map(r=>({...r,streaming:true,
+    enabled:r.kind==='chat'&&(c.modelId?r.id===c.modelId:false)}));
+}
+export async function generateImage(c,model,input,signal){
+  const {path,body}=imageRequest(c.type,model,input);
+  const json=await (await request(c,path,signal,body)).json();
+  return readImageResponse(c.type,json);
+}
+export async function synthesizeSpeech(c,model,input,signal){
+  const {path,body,voice}=speechRequest(c.type,model,input);
+  const res=await request(c,path,signal,body);
+  if(c.type==='openai')return {audio:Buffer.from(await res.arrayBuffer()),mime:'audio/mpeg',voice};
+  const json=await res.json();
+  return {audio:readGeminiAudio(json),mime:'audio/wav',voice,usage:json.usageMetadata};
 }
 export async function* streamCloud(c,{model,messages,instructions,maxTokens,signal}) {
   let body,path;

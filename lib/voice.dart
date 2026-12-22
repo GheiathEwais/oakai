@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform;
+import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart'
+    show kIsWeb, defaultTargetPlatform, Uint8List;
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:speech_to_text/speech_to_text.dart';
@@ -27,6 +29,12 @@ class VoiceController extends ChangeNotifier {
   late final AppLifecycleListener _lifecycle;
   final _speech = SpeechToText();
   late final _tts = FlutterTts();
+  AudioPlayer? _player;
+  StreamSubscription<void>? _done;
+  Completer<void>? _clip;
+
+  /// Provider speech for one chunk of text, or null to use the device voice.
+  Future<({Uint8List audio, String mime})> Function(String text)? natural;
   ValueChanged<String>? _onError;
   TextEditingController? _target;
   String _prefix = '', _expected = '';
@@ -56,6 +64,13 @@ class VoiceController extends ChangeNotifier {
     if (mic) {
       _speech.errorListener = null;
       _speech.statusListener = null;
+    }
+    final player = _player;
+    if (audio && player != null) {
+      unawaited(_done?.cancel());
+      _done = null;
+      if (_clip?.isCompleted == false) _clip!.complete();
+      unawaited(player.stop().catchError((_) {}));
     }
     if (audio) {
       _tts.startHandler = null;
@@ -183,6 +198,18 @@ class VoiceController extends ChangeNotifier {
     if (!_current(epoch)) return;
     _speaking = true;
     notifyListeners();
+    final voice = natural;
+    if (voice != null) {
+      try {
+        await _playNatural(epoch, voice, _chunks(text.trim()));
+        return;
+      } catch (_) {
+        if (!_current(epoch)) return;
+        _onError?.call(
+          'Natural voice is unavailable, so the device voice is reading.',
+        );
+      }
+    }
     _tts.setErrorHandler((_) => _error(epoch, _audioUnavailable));
     _tts.setCancelHandler(() {
       if (_current(epoch)) unawaited(stop());
@@ -191,6 +218,45 @@ class VoiceController extends ChangeNotifier {
       if (_current(epoch)) _timeout?.cancel();
     });
     await _speak(epoch, text.trim());
+  }
+
+  /// Splits at sentence or word edges below the gateway's 4,000 characters.
+  static List<String> _chunks(String text, [int size = 3500]) {
+    final out = <String>[];
+    var rest = text;
+    while (rest.length > size) {
+      var end = rest.lastIndexOf(RegExp(r'[.!?]\s'), size);
+      if (end < size ~/ 2) end = rest.lastIndexOf(RegExp(r'\s'), size);
+      if (end <= 0) end = size;
+      out.add(rest.substring(0, end + 1).trim());
+      rest = rest.substring(end + 1).trimLeft();
+    }
+    if (rest.isNotEmpty) out.add(rest);
+    return out;
+  }
+
+  /// Plays provider audio chunk by chunk, fetching the next while one plays.
+  Future<void> _playNatural(
+    int epoch,
+    Future<({Uint8List audio, String mime})> Function(String) voice,
+    List<String> parts,
+  ) async {
+    final player = _player ??= AudioPlayer();
+    var next = voice(parts.first);
+    for (var i = 0; i < parts.length; i++) {
+      final clip = await next;
+      if (!_current(epoch)) return;
+      if (i + 1 < parts.length) next = voice(parts[i + 1]);
+      final finished = _clip = Completer<void>();
+      await _done?.cancel();
+      _done = player.onPlayerComplete.listen((_) {
+        if (!finished.isCompleted) finished.complete();
+      });
+      await player.play(BytesSource(clip.audio, mimeType: clip.mime));
+      await finished.future;
+      if (!_current(epoch)) return;
+    }
+    unawaited(stop());
   }
 
   Future<void> _speak(int epoch, String text) async {
@@ -229,6 +295,8 @@ class VoiceController extends ChangeNotifier {
     _onError = null;
     _lifecycle.dispose();
     unawaited(stop());
+    unawaited(_done?.cancel());
+    unawaited(_player?.dispose());
     super.dispose();
   }
 }

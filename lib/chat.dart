@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:convert';
 
 import 'package:firebase_auth/firebase_auth.dart';
@@ -22,6 +23,8 @@ import 'model_library.dart';
 import 'history_search.dart';
 import 'document.dart';
 import 'find_in_chat.dart';
+import 'image_intent.dart';
+import 'image_turn.dart';
 import 'pdf_text.dart';
 import 'chat_images.dart';
 
@@ -66,6 +69,9 @@ class _ChatViewState extends State<ChatView>
   final findFocus = FocusNode();
   final messageKeys = <int, GlobalKey>{};
   bool finding = false;
+
+  /// The composer's Create image tool (072); sends go to an image model.
+  bool imageMode = false;
   String? findChatId;
   List<FindMatch> matches = const [];
   int matchAt = -1;
@@ -248,14 +254,40 @@ class _ChatViewState extends State<ChatView>
 
   void submit() {
     if (input.text.trim().isEmpty || s.sending) return;
+    final pending = List<Data>.of(files);
+    final photos = List<Data>.of(pictures);
+    final text = input.text;
+    // Picture requests go to an image model automatically when one exists;
+    // the Create image tool forces it.
+    final makeImage =
+        imageMode ||
+        (pending.isEmpty && s.tool('image') != null && wantsImage(text));
+    if (makeImage) {
+      unawaited(voice.stop());
+      pictures.clear();
+      input.clear();
+      focus.unfocus();
+      unawaited(
+        s.createImage(text, pictures: photos).then((_) {
+          if (mounted &&
+              s.turns.isEmpty &&
+              s.error != null &&
+              input.text.isEmpty) {
+            setState(() {
+              input.text = text;
+              pictures.addAll(photos);
+            });
+          }
+        }),
+      );
+      toEnd();
+      return;
+    }
     if (s.selected == null) {
       picker();
       return;
     }
     unawaited(voice.stop());
-    final pending = List<Data>.of(files);
-    final photos = List<Data>.of(pictures);
-    final text = input.text;
     if (utf8.encode(text.trim()).length > 48000 || s.turns.length >= 79) {
       notice('Start a new conversation or send a shorter message.');
       return;
@@ -311,6 +343,19 @@ class _ChatViewState extends State<ChatView>
           false;
     }
     if (!mounted || !voiceConsent) return;
+    // Natural voice is opt-in in Settings › AI › Voice; the reply text goes
+    // to the provider that owns the chosen speech model.
+    final speech = s.naturalVoice ? s.tool('speech') : null;
+    voice.natural = speech == null
+        ? null
+        : (text) async {
+            final r = await s.gateway.speech(
+              connectionId: speech.connection['id'],
+              text: text,
+              voice: s.voiceName,
+            );
+            return (audio: r.audio, mime: r.mime);
+          };
     if (read != null) {
       await voice.read(read);
     } else if (dictate) {
@@ -682,6 +727,7 @@ class _ChatViewState extends State<ChatView>
                       (C.camera, 'Camera'),
                       (C.photo, 'Photos'),
                       (C.paperclip, 'Files'),
+                      (C.paintbrush, 'Create image'),
                       (C.book, 'Library'),
                       (C.square_grid_2x2, 'Models and agents'),
                       (C.waveform, 'Voice chat'),
@@ -695,6 +741,12 @@ class _ChatViewState extends State<ChatView>
                         title: Text(label),
                         subtitle: label == 'Files'
                             ? const Text('PDF, text or Markdown')
+                            : label == 'Create image'
+                            ? Text(
+                                s.tool('image') == null
+                                    ? 'Needs an OpenAI or Gemini connection'
+                                    : 'Describe it, or attach a photo to edit',
+                              )
                             : null,
                         onTap: () => Navigator.pop(ctx, label),
                       ),
@@ -714,6 +766,15 @@ class _ChatViewState extends State<ChatView>
         await addPhotos();
       case 'Files':
         await addFile();
+      case 'Create image':
+        if (s.tool('image') == null) {
+          notice(
+            'Add an OpenAI or Gemini connection in Settings › AI to create images.',
+          );
+        } else {
+          setState(() => imageMode = true);
+          focus.requestFocus();
+        }
       case 'Library':
         await search(library: true);
       case 'Models and agents':
@@ -1177,6 +1238,102 @@ class _ChatViewState extends State<ChatView>
     s.select(id);
   }
 
+  double get imageSide =>
+      math.min(MediaQuery.sizeOf(context).width - 40, 420).toDouble();
+
+  /// A created image: large, tappable for the full-screen viewer, with share,
+  /// edit and feedback actions.
+  Widget createdImage(Data m, int i) {
+    final img = (m['images'] as List).cast<Map>().first;
+    final id = img['id'] as String;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          FutureBuilder<Uint8List?>(
+            future: picture(id),
+            builder: (_, snap) => snap.connectionState == ConnectionState.done
+                ? pictureTile(id, snap.data, size: imageSide)
+                : SizedBox.square(dimension: imageSide),
+          ),
+          if ((m['text'] as String).isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: SelectableText(
+                m['text'],
+                style: TextStyle(fontSize: 16, color: colors.onSurface),
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Wrap(
+              children: [
+                chatButton(
+                  'Share image',
+                  Icon(C.square_arrow_up, color: muted, size: 17),
+                  () async {
+                    final bytes = await picture(id);
+                    if (bytes == null) return;
+                    await SharePlus.instance.share(
+                      ShareParams(
+                        files: [
+                          XFile.fromData(
+                            bytes,
+                            mimeType: img['mime'],
+                            name:
+                                'oakai-image.${(img['mime'] as String).split('/').last}',
+                          ),
+                        ],
+                        downloadFallbackEnabled: true,
+                      ),
+                    );
+                  },
+                  size: 34,
+                ),
+                chatButton(
+                  'Edit image',
+                  Icon(C.paintbrush, color: muted, size: 18),
+                  s.sending
+                      ? null
+                      : () {
+                          setState(() => imageMode = true);
+                          focus.requestFocus();
+                        },
+                  size: 34,
+                ),
+                if (!s.temporary && s.current != null)
+                  for (final vote in [1, -1])
+                    chatButton(
+                      vote == 1 ? 'Helpful' : 'Not helpful',
+                      Icon(
+                        vote == 1
+                            ? (m['rating'] == vote
+                                  ? C.hand_thumbsup_fill
+                                  : C.hand_thumbsup)
+                            : (m['rating'] == vote
+                                  ? C.hand_thumbsdown_fill
+                                  : C.hand_thumbsdown),
+                        color: muted,
+                        size: 17,
+                      ),
+                      s.sending ? null : () => s.rate(i, vote),
+                      size: 34,
+                      selected: m['rating'] == vote,
+                    ),
+              ],
+            ),
+          ),
+          if (m['model'] != null)
+            Text(
+              'Created with ${m['model']}',
+              style: TextStyle(color: muted, fontSize: 13),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget message(int i) {
     final m = s.turns[i];
     final last = i == s.turns.length - 1;
@@ -1268,6 +1425,13 @@ class _ChatViewState extends State<ChatView>
         ),
       );
     }
+    if (m['pending'] == 'image') {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 28),
+        child: SceneLoader(size: imageSide),
+      );
+    }
+    if (m['generated'] == 'image') return createdImage(m, i);
     if (text.isEmpty) {
       return Align(
         alignment: Alignment.centerLeft,
@@ -1471,11 +1635,42 @@ class _ChatViewState extends State<ChatView>
               height: 1.4,
             ),
             decoration: InputDecoration(
-              hintText: voice.listening ? 'Listening…' : 'Ask Oakai',
+              hintText: voice.listening
+                  ? 'Listening…'
+                  : imageMode
+                  ? 'Create image'
+                  : 'Ask Oakai',
               isCollapsed: true,
               hintStyle: TextStyle(
-                color: dark ? Colors.white54 : const Color(0xff888888),
+                color: imageMode && !voice.listening
+                    ? const Color(0xff3884f5)
+                    : dark
+                    ? Colors.white54
+                    : const Color(0xff888888),
               ),
+              prefixIconConstraints: const BoxConstraints(
+                minWidth: 0,
+                minHeight: 0,
+              ),
+              prefixIcon: imageMode
+                  ? Semantics(
+                      button: true,
+                      label: 'Create image is on. Turn off',
+                      excludeSemantics: true,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () => setState(() => imageMode = false),
+                        child: const Padding(
+                          padding: EdgeInsets.fromLTRB(0, 0, 8, 0),
+                          child: Icon(
+                            C.photo_on_rectangle,
+                            color: Color(0xff3884f5),
+                            size: 21,
+                          ),
+                        ),
+                      ),
+                    )
+                  : null,
               border: InputBorder.none,
               counterText: '',
             ),

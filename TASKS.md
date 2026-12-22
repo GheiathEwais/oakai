@@ -1,6 +1,6 @@
 # Oakai feature tracker
 
-Updated 2026-12-21 18:22 MST. This is the task ledger for reaching parity with the ChatGPT iOS Mobbin export (screens 001–491; per-screen notes in [docs/](docs/)), with Settings → AI as Oakai's own addition. [CHECKPOINT.md](CHECKPOINT.md) holds the evidence log for the six project-plan steps, and [HAND_OFF.md](HAND_OFF.md) has resume instructions.
+Updated 2026-12-21 19:15 MST. This is the task ledger for reaching parity with the ChatGPT iOS Mobbin export (screens 001–491; per-screen notes in [docs/](docs/)), with Settings → AI as Oakai's own addition. [CHECKPOINT.md](CHECKPOINT.md) holds the evidence log for the six project-plan steps, and [HAND_OFF.md](HAND_OFF.md) has resume instructions.
 
 **Out of scope (owner decision, 2026-12-21):** subscription, plan comparison, pricing and billing screens (177–180, subscription management, billing-tied usage limits). **Proposed out of scope, awaiting the owner:** age and identity verification (010–011, 435–444) and video contribution consent (170).
 
@@ -48,15 +48,17 @@ Updated 2026-12-21 18:22 MST. This is the task ledger for reaching parity with t
 | A20 | Motion and visual polish | all | READY | Sheet, drawer and route transitions, composer growth, streaming fade, voice orb, haptics, side-by-side comparison with references on the handset, light and dark. | |
 | A21 | Accessibility pass | all | READY | 48 dp touch targets where the layout allows, semantics labels and states, text scaling to 200 %, contrast in both themes. | |
 
-## Group B — needs a provider capability (owner is setting these up)
+## Group B — provider capabilities (keys now set up for OpenAI, Gemini, Anthropic and Bedrock)
+
+The gateway now classifies each provider's live model list by capability (server/catalog.mjs) and picks a model per task from the documented recommendations, preferring the chat's own connection and falling back to any other connection that offers the task. Nothing is pinned in code: new or retired models change the pick on the next sync. Settings › AI › Tools shows the current picks. Current picks: OpenAI image gpt-image-2.6-flare, speech gpt-4o-mini-tts (shuts down 2027-01-06, then Gemini takes over automatically), transcription gpt-transcribe, live gpt-realtime-2.1-mini; Gemini image gemini-nano-banana-2.1, speech gemini-3.8-flash-tts, live gemini-3.8-live, video gemini-omni-1.2-flash, music lyria-3.5. Anthropic offers chat and vision only. Bedrock us-east-1 has only Stability image-editing tools and Nova Sonic (bidirectional, likely needs IAM credentials rather than the API key); text-to-image and video are us-west-2 only and video needs S3.
 
 | ID | Task | Screens | State | Needs |
 | --- | --- | --- | --- | --- |
-| B1 | Image generation, styles and gallery | 072–076, 183–184 | BLOCKED | Image generation model |
+| B1 | Image generation, styles and gallery | 072–076, 183–184 | IN_PROGRESS | Done 19:11: Create image tool in the + sheet and composer (072), automatic routing of plain picture requests (lib/image_intent.dart, tested), "Setting the scene" dot-grid placeholder (075), created image with viewer, share, edit and feedback; follow-up requests edit the latest image; attached photos are edited. Verified live: OpenAI and Gemini through the gateway, and Gemini from the Android app. Pending: Trending and Templates gallery (072–074), styles, aspect choice in the UI, web check. |
 | B2 | Image editing: comment, resize, remove area, sketch, stickers | 077–118 | BLOCKED | Image editing model |
 | B3 | Web search with inline sources | 140–146 | BLOCKED | Search tool (provider-native or search API) |
 | B4 | Deep research: plan, progress, report, export | 120–139 | BLOCKED | Search tool plus a long-running job runner |
-| B5 | Natural voices and real-time voice | 156–161 | BLOCKED | Provider TTS or real-time voice model |
+| B5 | Natural voices and real-time voice | 156–161 | IN_PROGRESS | Done: /api/speech with OpenAI gpt-4o-mini-tts (MP3) and Gemini 3.8 TTS (WAV), both verified live; Read aloud uses it when Natural voice is on in Settings › AI › Tools, with a voice picker and device-voice fallback. Pending: device check of natural Read aloud, real-time voice (OpenAI Realtime WebRTC or Gemini Live WebSocket relay). |
 
 ## Group C — needs new services or an owner decision
 
@@ -83,4 +85,5 @@ Not started. This is essentially a separate product: desktop pairing, a job runn
 - 2026-12-21 17:40: A1 implemented and verified on Android (web pending). Fixed along the way: (1) replies written one item per line were joined into one paragraph; soft line breaks are now kept. (2) Reopening a chat landed at the top, because the unkeyed drawer Stack rebuilt the chat pane each time the drawer closed; the stack children are now keyed and the jump to the end retries until layout settles. Bedrock usage this session: 3 short generations. Next: A2.
 - 2026-12-21 17:55: A2 implemented. Found that the test user's own Bedrock connection uses the owner's key but skips the owner spend ledger (bedrock-reservations.json only guards the preconfigured owner connection), so test calls are tallied manually: 3 so far, each well under US$0.01. The spend estimate now counts images at a fixed 13,000 micro-USD each instead of as text.
 - 2026-12-21 18:07: A2 verified on Android. Fixed: list numbers and bullets were nearly invisible in dark mode. Bedrock QA calls: 5.
+- 2026-12-21 19:15: Dynamic model catalogs and media tools (owner request). Research used the four provider docs MCP servers in .mcp.json. Added an owner-key spend ledger (cloud-reservations.json, US$1 combined cap for OpenAI, Anthropic and Gemini): any connection reusing an owner key reserves first and settles to reported usage. Spend so far: US$0.113 across 3 images (OpenAI medium measured at US$0.044, Gemini US$0.034 each) and 2 short speech clips. The connection's pinned model id now only sets the default-enabled chat model.
 - 2026-12-21 18:22: A3 implemented and checked on Android. Added pdfrx (MIT, PDFium; the Android build downloads PDFium binaries). The document text limit per message went from 24 KB to 64 KB; agent reference files stay at 24 KB because they sync to Firestore. Bedrock QA calls: 6. Next: A4.

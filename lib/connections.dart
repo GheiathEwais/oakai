@@ -58,6 +58,12 @@ Never fail(Object? code) => throw OakError(switch (code) {
   'STREAM_LOST' => 'The response was interrupted. Check your connection.',
   'NO_TEXT' =>
     'The model returned no text. Try a shorter prompt or another model.',
+  'NO_TOOL' => 'None of your connections can do this yet. Add an OpenAI or Gemini connection in Settings › AI.',
+  'NO_IMAGE' =>
+    'The image model returned no picture. Try rewording the request.',
+  'IMAGE_REFUSED' =>
+    'The image model declined this request. Try describing it differently.',
+  'NO_AUDIO' => 'The voice model returned no audio. Try again.',
   'LM_UNAVAILABLE' =>
     'Check that LM Studio is running and reachable from this device.',
   'BAD_REQUEST' || 'BEDROCK_INPUT' => 'The model did not accept this request.',
@@ -66,7 +72,10 @@ Never fail(Object? code) => throw OakError(switch (code) {
 });
 
 String messageWithFiles(Data message) => [
-  message['text'] as String,
+  if (message['generated'] == 'image')
+    '[Oakai created an image for this request${(message['text'] as String).isEmpty ? '' : ': ${message['text']}'}]'
+  else
+    message['text'] as String,
   for (final f in message['files'] as List? ?? [])
     'Attached document: ${f['name']}'
         '${f['pages'] is int ? ' (PDF, ${f['pages']} pages; text only, so '
@@ -149,6 +158,67 @@ class Gateway {
       final obj = jsonDecode(await res.stream.bytesToString()) as Data;
       if (res.statusCode != 200) fail(obj['error']);
       return obj;
+    } finally {
+      client.close();
+    }
+  }
+
+  /// Image creation through the gateway; it chooses an image model from the
+  /// user's connections, preferring [connectionId]. Generation can take a minute.
+  Future<Data> image({
+    String? connectionId,
+    required String prompt,
+    List<Data> images = const [],
+    String shape = 'square',
+  }) async {
+    final client = http.Client();
+    _active = client;
+    try {
+      final res = await client
+          .send(
+            await _request('image', {
+              'connectionId': ?connectionId,
+              'prompt': prompt,
+              if (images.isNotEmpty) 'images': images,
+              'shape': shape,
+            }),
+          )
+          .timeout(const Duration(seconds: 170));
+      final obj = jsonDecode(await res.stream.bytesToString()) as Data;
+      if (res.statusCode != 200) fail(obj['error']);
+      return obj;
+    } finally {
+      client.close();
+      if (identical(_active, client)) _active = null;
+    }
+  }
+
+  /// Natural speech for [text]; returns the audio bytes and their MIME type.
+  Future<({Uint8List audio, String mime, String model})> speech({
+    String? connectionId,
+    required String text,
+    String? voice,
+  }) async {
+    final client = http.Client();
+    try {
+      final res = await client
+          .send(
+            await _request('speech', {
+              'connectionId': ?connectionId,
+              'text': text,
+              'voice': ?voice,
+            }),
+          )
+          .timeout(const Duration(seconds: 60));
+      final bytes = await res.stream.toBytes();
+      if (res.statusCode != 200) {
+        fail((jsonDecode(utf8.decode(bytes)) as Data)['error']);
+      }
+      return (
+        audio: bytes,
+        mime: res.headers['content-type'] ?? 'audio/mpeg',
+        model: res.headers['x-oakai-model'] ?? '',
+      );
     } finally {
       client.close();
     }
