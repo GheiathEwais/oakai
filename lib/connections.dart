@@ -68,7 +68,10 @@ Never fail(Object? code) => throw OakError(switch (code) {
 String messageWithFiles(Data message) => [
   message['text'] as String,
   for (final f in message['files'] as List? ?? [])
-    'Attached document: ${f['name']}\n${f['text']}',
+    'Attached document: ${f['name']}'
+        '${f['pages'] is int ? ' (PDF, ${f['pages']} pages; text only, so '
+                  'images and scanned pages are not included)' : ''}'
+        '\n${f['text']}',
 ].join('\n\n');
 
 class Choice {

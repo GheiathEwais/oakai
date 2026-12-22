@@ -4,7 +4,7 @@ Updated 2026-12-21 at 17:20 MST (commit a837d6d, pushed). Open this checkout in 
 
 ## Resume here
 
-**Trackers.** [TASKS.md](TASKS.md) is the feature tracker: what is built, plus Groups A–D of remaining work with IDs, states and acceptance. [CHECKPOINT.md](CHECKPOINT.md) is the evidence log for the six plan steps. Update both when a task changes state. As of 17:40 MST the owner is setting up an image model and web search for Group B, and Group A is in progress starting with A1.
+**Trackers.** [TASKS.md](TASKS.md) is the feature tracker: what is built, plus Groups A–D of remaining work with IDs, states and acceptance. [CHECKPOINT.md](CHECKPOINT.md) is the evidence log for the six plan steps. Update both when a task changes state. As of 18:22 MST the owner is setting up an image model and web search for Group B. A1–A3 (find in chat, photos, PDFs) are verified on Android with web pending; next is A4. The Bedrock QA tally is 6 calls, since the test user's connection skips the spend ledger.
 
 **December 21 afternoon.** The owner withdrew the earlier report of a failed LM Studio send from the installed APK because LM Studio now works. The owner approved two additional short local emulator prompts only. Keep the PC gateway private. Compare the rebuilt mobile screens against 016, 018–021, 182, 420–421 and 424 before claiming visual parity.
 

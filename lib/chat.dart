@@ -22,6 +22,7 @@ import 'model_library.dart';
 import 'history_search.dart';
 import 'document.dart';
 import 'find_in_chat.dart';
+import 'pdf_text.dart';
 import 'chat_images.dart';
 
 import 'package:image_picker/image_picker.dart';
@@ -445,65 +446,213 @@ class _ChatViewState extends State<ChatView>
             onTap: bytes == null ? null : () => viewPicture(id, bytes),
             child: tile,
           ),
-          if (onRemove != null)
-            Positioned(
-              top: 6,
-              right: 6,
-              child: Material(
-                color: Colors.black.withValues(alpha: .72),
-                shape: const CircleBorder(),
-                child: InkWell(
-                  customBorder: const CircleBorder(),
-                  onTap: onRemove,
-                  child: Tooltip(
-                    message: 'Remove photo',
-                    child: const SizedBox.square(
-                      dimension: 30,
-                      child: Icon(C.xmark, color: Colors.white, size: 14),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+          if (onRemove != null) removeBadge('Remove photo', onRemove),
         ],
       ),
     );
   }
+
+  Widget removeBadge(String label, VoidCallback onRemove) => Positioned(
+    top: 6,
+    right: 6,
+    child: Material(
+      color: Colors.black.withValues(alpha: .72),
+      shape: const CircleBorder(),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onRemove,
+        child: Tooltip(
+          message: label,
+          child: const SizedBox.square(
+            dimension: 30,
+            child: Icon(C.xmark, color: Colors.white, size: 14),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  /// Document card from reference 068: type badge top left, two-line name at
+  /// the bottom. Tapping opens the text the model receives.
+  Widget fileTile(Data file, {VoidCallback? onRemove}) {
+    final pdf = file['kind'] == 'pdf';
+    final type = pdf
+        ? 'PDF'
+        : RegExp(
+            r'\.(md|markdown)$',
+            caseSensitive: false,
+          ).hasMatch(file['name'])
+        ? 'MD'
+        : 'TXT';
+    final tint = pdf ? const Color(0xffe5483f) : muted;
+    return Semantics(
+      button: true,
+      label: '$type document, ${file['name']}',
+      hint: 'Shows the text sent to the model',
+      excludeSemantics: onRemove == null,
+      child: Stack(
+        children: [
+          Material(
+            color: dark ? const Color(0xff333333) : const Color(0xffededed),
+            borderRadius: BorderRadius.circular(20),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => previewFile(file),
+              child: SizedBox.square(
+                dimension: 120,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 14, 12, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(C.doc_text, color: tint, size: 20),
+                      Text(
+                        type,
+                        style: TextStyle(
+                          color: tint,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: .3,
+                        ),
+                      ),
+                      const Spacer(),
+                      Text(
+                        file['name'],
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: colors.onSurface,
+                          fontSize: 15,
+                          height: 1.25,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (onRemove != null) removeBadge('Remove document', onRemove),
+        ],
+      ),
+    );
+  }
+
+  void previewFile(Data file) {
+    final text = file['text'] as String;
+    final pages = file['pages'] as int?;
+    final note = pages == null
+        ? 'This text is sent to the model with your message.'
+        : file['truncated'] == true
+        ? 'Text from pages 1 to ${file['kept']} of $pages is sent to the model. The rest was too long.'
+        : 'Text from all $pages ${pages == 1 ? 'page' : 'pages'} is sent to the model.';
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      backgroundColor: dark ? const Color(0xff212121) : Colors.white,
+      builder: (ctx) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: .72,
+        maxChildSize: .95,
+        builder: (ctx, controller) => ListView(
+          controller: controller,
+          padding: const EdgeInsets.fromLTRB(22, 0, 22, 28),
+          children: [
+            Text(
+              file['name'],
+              style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 6),
+            Text(note, style: TextStyle(color: muted, fontSize: 14)),
+            const SizedBox(height: 18),
+            SelectableText(
+              text,
+              style: const TextStyle(fontSize: 15, height: 1.45),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Text sent with one message across all attached documents, in UTF-8
+  /// bytes. PDFs are cut to what remains; text files must fit whole.
+  static const fileTextBudget = 64000;
 
   Future<void> addFile() async {
     if (files.length >= 3) {
       notice('Attach up to three documents per message.');
       return;
     }
+    final used = files.fold<int>(
+      0,
+      (bytes, f) => bytes + utf8.encode(f['text']).length,
+    );
+    if (fileTextBudget - used < 2000) {
+      notice('These documents already fill the text limit for one message.');
+      return;
+    }
     try {
       final doc = await Document.choose(
         type: const XTypeGroup(
-          label: 'Text and Markdown',
-          extensions: ['txt', 'md', 'markdown'],
-          mimeTypes: ['text/plain', 'text/markdown'],
+          label: 'PDF, text and Markdown',
+          extensions: ['pdf', 'txt', 'md', 'markdown'],
+          mimeTypes: ['application/pdf', 'text/plain', 'text/markdown'],
         ),
       );
       if (doc == null || !mounted) return;
-      final used = files.fold<int>(
-        0,
-        (bytes, f) => bytes + utf8.encode(f['text']).length,
-      );
-      final bytes = await doc.readTextFile(24576 - used);
+      if (RegExp(r'\.pdf$', caseSensitive: false).hasMatch(doc.name)) {
+        final bytes = await doc.readBytes(
+          20 * 1024 * 1024,
+          'Choose a PDF under 20 MB.',
+        );
+        if (bytes.length < 5 ||
+            String.fromCharCodes(bytes.sublist(0, 5)) != '%PDF-') {
+          throw const OakError('This file is not a PDF.');
+        }
+        final pdf = await readPdfText(bytes, limit: fileTextBudget - used);
+        if (!mounted) return;
+        setState(
+          () => files.add({
+            'name': doc.name,
+            'kind': 'pdf',
+            'text': pdf.text,
+            'pages': pdf.pages,
+            'kept': pdf.kept,
+            'truncated': pdf.truncated,
+          }),
+        );
+        if (pdf.truncated) {
+          notice(
+            'Only pages 1 to ${pdf.kept} of ${pdf.pages} fit. The model is told the rest is missing.',
+          );
+        }
+        return;
+      }
       if (!RegExp(
         r'\.(txt|md|markdown)$',
         caseSensitive: false,
       ).hasMatch(doc.name)) {
-        throw const OakError('Choose a text or Markdown document.');
+        throw const OakError('Choose a PDF, text or Markdown document.');
       }
-      final content = utf8.decode(bytes);
-      if (content.trim().isEmpty || content.contains('\u0000')) {
+      final bytes = await doc.readBytes(
+        fileTextBudget - used,
+        'Text documents can total up to 64 KB per message.',
+      );
+      final content = utf8.decode(bytes, allowMalformed: true);
+      if (content.trim().isEmpty ||
+          content.contains('\u0000') ||
+          content.contains('\uFFFD')) {
         throw const OakError('Choose a nonempty UTF-8 document.');
       }
       if (mounted) {
         setState(() => files.add({'name': doc.name, 'text': content}));
       }
-    } on FormatException {
-      notice('Choose UTF-8 text or Markdown files totaling up to 24 KB.');
+    } on FormatException catch (e) {
+      // Only readBytes throws these, with a message written for people.
+      notice(e.message);
     } catch (e) {
       notice(friendly(e));
     }
@@ -545,7 +694,7 @@ class _ChatViewState extends State<ChatView>
                         ),
                         title: Text(label),
                         subtitle: label == 'Files'
-                            ? const Text('Text or Markdown')
+                            ? const Text('PDF, text or Markdown')
                             : null,
                         onTap: () => Navigator.pop(ctx, label),
                       ),
@@ -1076,11 +1225,18 @@ class _ChatViewState extends State<ChatView>
                     ],
                   ),
                 ),
-              for (final file in m['files'] as List? ?? [])
-                ActionChip(
-                  avatar: const Icon(C.doc_text, size: 17),
-                  label: Text(file['name'], overflow: TextOverflow.ellipsis),
-                  onPressed: () => search(library: true, current: true),
+              if ((m['files'] as List?)?.isNotEmpty == true)
+                Padding(
+                  padding: const EdgeInsets.only(top: 5),
+                  child: Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final file in m['files'] as List)
+                        fileTile(Data.from(file)),
+                    ],
+                  ),
                 ),
               Container(
                 margin: const EdgeInsets.only(bottom: 28, top: 5),
@@ -1389,7 +1545,7 @@ class _ChatViewState extends State<ChatView>
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (pictures.isNotEmpty)
+                      if (pictures.isNotEmpty || files.isNotEmpty)
                         SizedBox(
                           height: 136,
                           child: ListView(
@@ -1406,22 +1562,14 @@ class _ChatViewState extends State<ChatView>
                                         setState(() => pictures.remove(p)),
                                   ),
                                 ),
-                            ],
-                          ),
-                        ),
-                      if (files.isNotEmpty)
-                        SizedBox(
-                          height: 52,
-                          child: ListView(
-                            scrollDirection: Axis.horizontal,
-                            padding: const EdgeInsets.fromLTRB(15, 8, 10, 0),
-                            children: [
                               for (final file in files)
-                                InputChip(
-                                  label: Text(file['name']),
-                                  avatar: const Icon(C.doc_text),
-                                  onDeleted: () =>
-                                      setState(() => files.remove(file)),
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: fileTile(
+                                    file,
+                                    onRemove: () =>
+                                        setState(() => files.remove(file)),
+                                  ),
                                 ),
                             ],
                           ),

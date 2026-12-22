@@ -9,9 +9,8 @@ class ImageFiles {
 
   Future<File> _file(String id) async {
     final support = await getApplicationSupportDirectory();
-    final dir = await Directory(
-      '${support.path}/images/$owner',
-    ).create(recursive: true);
+    final dir = await Directory('${support.path}/images/$owner')
+        .create(recursive: true);
     return File('${dir.path}/$id');
   }
 

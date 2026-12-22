@@ -69,11 +69,15 @@ class Document {
     }
   }
 
-  Future<Uint8List> readTextFile(int limit) async {
+  Future<Uint8List> readTextFile(int limit) =>
+      readBytes(limit, 'Keep the total file size under 24 KB.');
+
+  /// Reads the whole file, failing with [tooLarge] past [limit] bytes.
+  Future<Uint8List> readBytes(int limit, String tooLarge) async {
     final bytes = BytesBuilder(copy: false);
     await for (final part in openRead()) {
       if (bytes.length + part.length > limit) {
-        throw const FormatException('Keep the total file size under 24 KB.');
+        throw FormatException(tooLarge);
       }
       bytes.add(part);
     }
