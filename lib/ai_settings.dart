@@ -223,6 +223,41 @@ class _AiSettingsState extends _SettingsState<AiSettings> {
             },
           ),
         ],
+        _Switch(
+          title: 'Auto-read responses',
+          detail: 'Read assistant replies aloud',
+          value: controller.autoReadResponses,
+          onChanged: (value) => controller.setVoice(autoRead: value),
+        ),
+        if (controller.naturalVoice || controller.autoReadResponses)
+          _Row(
+            title: 'Speech speed',
+            icon: Icons.speed_rounded,
+            detail: '${controller.speechSpeed.toStringAsFixed(1)}x',
+            trailing: const Icon(Icons.unfold_more_rounded),
+            onTap: () async {
+              final picked = await showModalBottomSheet<double>(
+                context: context,
+                showDragHandle: true,
+                builder: (ctx) => SafeArea(
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: [
+                      for (final s in [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0])
+                        ListTile(
+                          title: Text('${s}x'),
+                          trailing: s == controller.speechSpeed
+                              ? const Icon(Icons.check_rounded)
+                              : null,
+                          onTap: () => Navigator.pop(ctx, s),
+                        ),
+                    ],
+                  ),
+                ),
+              );
+              if (picked != null) await controller.setVoice(speed: picked);
+            },
+          ),
         _Row(
           title: 'Live voice',
           icon: Icons.graphic_eq_rounded,

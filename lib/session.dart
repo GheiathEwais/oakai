@@ -282,6 +282,8 @@ class Session extends ChangeNotifier {
         deviceDefault = obj['default'] as String?;
         naturalVoice = obj['naturalVoice'] == true;
         voiceName = obj['voiceName'] as String?;
+        autoReadResponses = obj['autoReadResponses'] == true;
+        speechSpeed = (obj['speechSpeed'] as num?)?.toDouble() ?? 1.0;
         localChats = List<Data>.from(obj['chats']);
       }
       _vaultReady = true;
@@ -348,6 +350,8 @@ class Session extends ChangeNotifier {
         'default': deviceDefault,
         'naturalVoice': naturalVoice,
         'voiceName': ?voiceName,
+        'autoReadResponses': autoReadResponses,
+        'speechSpeed': speechSpeed,
       }),
     );
     device = nextDevices;
@@ -628,16 +632,23 @@ class Session extends ChangeNotifier {
   /// per device; the reply text goes to the provider that owns the voice.
   bool naturalVoice = false;
   String? voiceName;
-  Future<void> setVoice({bool? natural, String? name}) async {
+  bool autoReadResponses = false;
+  double speechSpeed = 1.0;
+  Future<void> setVoice({bool? natural, String? name, bool? autoRead, double? speed}) async {
     final wasNatural = naturalVoice, wasName = voiceName;
+    final wasAutoRead = autoReadResponses, wasSpeed = speechSpeed;
     naturalVoice = natural ?? naturalVoice;
     voiceName = name ?? voiceName;
+    autoReadResponses = autoRead ?? autoReadResponses;
+    speechSpeed = speed ?? speechSpeed;
     update();
     try {
       await saveLocal();
     } catch (e) {
       naturalVoice = wasNatural;
       voiceName = wasName;
+      autoReadResponses = wasAutoRead;
+      speechSpeed = wasSpeed;
       problem(e);
     }
   }
