@@ -66,7 +66,24 @@ class Session extends ChangeNotifier {
   final subscriptions = <StreamSubscription<dynamic>>[];
   List<Data> cloud = [], device = [], agents = [], localChats = [], synced = [];
   List<Data> turns = [];
-  String? currentId, selectedId, error;
+  String? currentId, selectedId, error, gatewayError, deviceDefault;
+  String get effectiveDefault => deviceDefault ?? defaultId;
+  Future<void> useOnDevice(String? id) async {
+    if (!_vaultReady) {
+      throw const OakError('Reopen Oakai to unlock device storage.');
+    }
+    final previous = deviceDefault;
+    deviceDefault = id;
+    try {
+      await saveLocal();
+    } catch (_) {
+      deviceDefault = previous;
+      rethrow;
+    }
+    if (turns.isEmpty) selectedId = null;
+    clear();
+  }
+
   String defaultId = '';
   Data enabled = {};
   bool loading = true, sending = false, _disposed = false, _cancelled = false;
@@ -151,8 +168,8 @@ class Session extends ChangeNotifier {
     if (selectedId != null) {
       return items.where((v) => v.id == _route(selectedId!)).firstOrNull;
     }
-    if (defaultId.isNotEmpty) {
-      return items.where((v) => v.id == _route(defaultId)).firstOrNull;
+    if (effectiveDefault.isNotEmpty) {
+      return items.where((v) => v.id == _route(effectiveDefault)).firstOrNull;
     }
     return models.firstOrNull;
   }
@@ -211,25 +228,35 @@ class Session extends ChangeNotifier {
       if (saved != null) {
         final obj = jsonDecode(saved);
         device = List<Data>.from(obj['devices']);
+        deviceDefault = obj['default'] as String?;
         localChats = List<Data>.from(obj['chats']);
       }
       _vaultReady = true;
     } catch (_) {
       error = 'This device couldn’t open local storage.';
     }
-    try {
-      await reload();
-    } catch (e) {
-      error = friendly(e);
-    }
     loading = false;
     update();
+    try {
+      await reload();
+    } catch (_) {
+      // A disconnected development PC must not block a direct LAN or GGUF chat.
+    }
   }
 
   Future<void> reload() async {
-    final obj = await gateway.api('connections');
-    cloud = List<Data>.from(obj['connections']);
-    update();
+    try {
+      final obj = await gateway
+          .api('connections')
+          .timeout(const Duration(seconds: 10));
+      cloud = List<Data>.from(obj['connections']);
+      gatewayError = null;
+    } catch (e) {
+      gatewayError = e is OakError ? e.message : 'PC gateway unavailable. Direct LM Studio and on-device models work independently.';
+      throw OakError(gatewayError!);
+    } finally {
+      update();
+    }
   }
 
   Future<void> saveLocal({List<Data>? devices, List<Data>? history}) async {
@@ -240,7 +267,11 @@ class Session extends ChangeNotifier {
     final nextChats = history ?? localChats;
     await vault.write(
       key: storageKey,
-      value: jsonEncode({'devices': nextDevices, 'chats': nextChats}),
+      value: jsonEncode({
+        'devices': nextDevices,
+        'chats': nextChats,
+        'default': deviceDefault,
+      }),
     );
     device = nextDevices;
     localChats = nextChats;
@@ -252,14 +283,15 @@ class Session extends ChangeNotifier {
     Data result;
     if (isDevice) {
       final old = device.where((c) => c['id'] == id).firstOrNull;
+      final uri = Gateway.lmOrigin(values['baseUrl']);
+      values['baseUrl'] = uri.origin;
       if (values['token'] == '' &&
           old != null &&
-          old['baseUrl'] == values['baseUrl']) {
+          Gateway.lmOrigin(old['baseUrl'], phone: false).origin == uri.origin) {
         values['token'] = old['token'];
       }
       // A second device can reconnect an opted-in chat by configuring the
       // same named server. Keep the URL and token out of Firestore.
-      final uri = Uri.parse(values['baseUrl'] as String);
       final fingerprint = crypto.sha256
           .convert(
             utf8.encode(jsonEncode([user.uid, uri.origin, values['name']])),
@@ -449,21 +481,44 @@ class Session extends ChangeNotifier {
     gguf.stop();
   }
 
+  Future<void> rate(int index, int value) async {
+    final chat = current;
+    if (sending || chat == null || temporary) return;
+    final messages = List<Data>.of(turns);
+    messages[index] = {
+      ...messages[index],
+      'rating': messages[index]['rating'] == value ? 0 : value,
+    };
+    await change(chat, {'messages': messages});
+    if (error == null && currentId == chat['id'] && !sending) {
+      turns = messages;
+      update();
+    }
+  }
+
   Future<void> retry() async {
     if (sending || turns.isEmpty) return;
     final pos = turns.lastIndexWhere((m) => m['role'] == 'user');
     if (pos < 0 || selected == null) return;
-    await send(turns[pos]['text'], retryFrom: pos);
+    await send(
+      turns[pos]['text'],
+      retryFrom: pos,
+      files: List<Data>.from(turns[pos]['files'] ?? []),
+    );
   }
 
-  Future<void> send(String text, {int? retryFrom}) async {
+  Future<void> send(
+    String text, {
+    int? retryFrom,
+    List<Data> files = const [],
+  }) async {
     final active = selected;
     text = text.trim();
     if (text.isEmpty || sending || active == null) return;
     final previous = turns;
     final next = <Data>[
       ...turns.take(retryFrom ?? turns.length),
-      {'role': 'user', 'text': text},
+      {'role': 'user', 'text': text, if (files.isNotEmpty) 'files': files},
     ];
     final local = device.where((c) => c['id'] == active.connection).firstOrNull;
     final onDevice = active.connection == 'gguf';
@@ -483,6 +538,10 @@ class Session extends ChangeNotifier {
       problem(const OakError('Reconnect this device to the original model.'));
       return;
     }
+    final context = [
+      for (final m in next)
+        <String, dynamic>{'role': m['role'], 'text': messageWithFiles(m)},
+    ];
     if (next.length > 79 ||
         utf8.encode(text).length > 48000 ||
         (!onDevice &&
@@ -493,7 +552,7 @@ class Session extends ChangeNotifier {
                         'connectionId': active.connection,
                         'model': active.model,
                         'messages': [
-                          for (final m in next)
+                          for (final m in context)
                             {'role': m['role'], 'content': m['text']},
                         ],
                         'instructions': active.instructions,
@@ -534,7 +593,6 @@ class Session extends ChangeNotifier {
         await _save({...chat, 'messages': turns});
       }
       if (_cancelled || _disposed) return;
-      final context = List<Data>.of(turns);
       turns = [...turns, reply];
       update();
       final stream = onDevice

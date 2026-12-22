@@ -35,8 +35,8 @@ String friendly(dynamic e) {
 Never fail(Object? code) => throw OakError(switch (code) {
   'BAD_KEY' ||
   'BEDROCK_ACCESS' ||
-  'LM_ACCESS' ||
   'ACCESS' => 'Check the key and its permissions in Settings.',
+  'LM_ACCESS' => 'LM Studio rejected the token. Check the API token and its model permissions.',
   'AUTH' => 'Sign in again to reconnect.',
   'BEDROCK_CROSS_REGION' => 'This profile requires cross-region permission.',
   'BEDROCK_CONFIG' => 'Check your Bedrock region and API key.',
@@ -62,6 +62,12 @@ Never fail(Object? code) => throw OakError(switch (code) {
   _ =>
     'Couldn’t finish the request. Check the provider settings and try again.',
 });
+
+String messageWithFiles(Data message) => [
+  message['text'] as String,
+  for (final f in message['files'] as List? ?? [])
+    'Attached document: ${f['name']}\n${f['text']}',
+].join('\n\n');
 
 class Choice {
   const Choice(
@@ -143,64 +149,166 @@ class Gateway {
     }
   }
 
-  Uri _lm(Data c, String suffix) {
-    final url = Uri.tryParse((c['baseUrl'] as String).trim());
+  static Uri lmOrigin(String input, {bool? phone}) {
+    final raw = input.trim();
+    final url = Uri.tryParse(raw.contains('://') ? raw : 'http://$raw');
     if (url == null ||
         !['http', 'https'].contains(url.scheme) ||
         url.host.isEmpty ||
         url.hasQuery ||
         url.hasFragment ||
         url.userInfo.isNotEmpty ||
-        !['', '/', '/v1', '/v1/'].contains(url.path)) {
-      throw const OakError('Enter the LM Studio address including its port.');
+        url.port < 1 ||
+        url.port > 65535 ||
+        !['', '/', '/v1', '/v1/', '/api/v1', '/api/v1/'].contains(url.path)) {
+      throw const OakError(
+        'Enter the LM Studio server address and port without credentials.',
+      );
     }
-    if (url.scheme == 'http' &&
-        !RegExp(
-          r'^(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$',
-        ).hasMatch(url.host)) {
-      throw const OakError('Use HTTPS or a trusted private network address.');
+    final loopback = [
+      'localhost',
+      '127.0.0.1',
+      '::1',
+      '0.0.0.0',
+    ].contains(url.host);
+    if ((phone ??
+            (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)) &&
+        loopback) {
+      throw const OakError(
+        'That address points to this phone. Turn on Serve on Local Network in LM Studio and use the computer’s LAN address and port.',
+      );
     }
-    return url.replace(path: suffix);
+    final parts = url.host.split('.').map(int.tryParse).toList();
+    final lan =
+        parts.length == 4 &&
+        parts.every((n) => n != null && n >= 0 && n <= 255) &&
+        (parts[0] == 10 ||
+            parts[0] == 192 && parts[1] == 168 ||
+            parts[0] == 172 && parts[1]! >= 16 && parts[1]! <= 31);
+    if (url.scheme == 'http' && !lan && !loopback) {
+      throw const OakError('Use HTTPS or a private network IP address.');
+    }
+    return Uri.parse(url.origin);
   }
 
+  static Never _lmFailure(int status) {
+    if (status == 401 || status == 403) fail('LM_ACCESS');
+    if (status == 400 || status == 422) {
+      throw const OakError(
+        'LM Studio rejected the request. Check the model, context length and server log.',
+      );
+    }
+    if (status == 404) {
+      throw const OakError(
+        'LM Studio couldn’t find the model or API. Verify the server port and refresh models.',
+      );
+    }
+    if (status >= 500) {
+      throw OakError(
+        'LM Studio returned $status. Load the model and check the server log.',
+      );
+    }
+    throw OakError(
+      'LM Studio returned HTTP $status. Check the server URL and permissions.',
+    );
+  }
+
+  static const _network = OakError(
+    kIsWeb
+        ? 'Cannot reach LM Studio. Check the LAN address, browser network access and CORS in LM Studio.'
+        : 'Cannot reach LM Studio. Join the same Wi-Fi, check the server port and enable Serve on Local Network.',
+  );
+
   http.Request _local(Data c, String method, String suffix) {
-    final r = http.Request(method, _lm(c, suffix))..followRedirects = false;
+    final r = http.Request(method, lmOrigin(c['baseUrl']).replace(path: suffix))
+      ..followRedirects = false;
     if (c['token'] != '') r.headers['Authorization'] = 'Bearer ${c['token']}';
     return r;
+  }
+
+  static List<Data> localModels(
+    List<dynamic> catalog,
+    Set<String> visible,
+    String preferred,
+  ) {
+    final models = <Data>[];
+    for (final m in catalog) {
+      if (m['type'] != 'llm' || m['key'] is! String) continue;
+      final key = m['key'] as String;
+      final loaded = <String>{
+        for (final instance in m['loaded_instances'] as List? ?? [])
+          if (instance['id'] is String) instance['id'] as String,
+      };
+      // The native catalog includes downloaded files. Completions may expose
+      // a custom instance name, or only the models currently in memory.
+      final ids = {
+        ...loaded.where(visible.contains),
+        if (visible.contains(key)) key,
+      };
+      if (ids.isEmpty) continue;
+      for (final id in ids) {
+        final running =
+            loaded.contains(id) ||
+            (id == key && loaded.isNotEmpty && !loaded.any(visible.contains));
+        models.add({
+          'id': id,
+          'name': id == key ? m['display_name'] ?? key : id,
+          'available': true,
+          'loaded': running,
+          'enabled': preferred.isEmpty ? running : id == preferred,
+        });
+      }
+    }
+    if (models.isEmpty) {
+      throw const OakError(
+        'Load a chat model in LM Studio, then connect again.',
+      );
+    }
+    if (preferred.isNotEmpty && !models.any((m) => m['enabled'] == true)) {
+      throw const OakError(
+        'That model ID isn’t available. Load it in LM Studio or clear Model ID and save again.',
+      );
+    }
+    models.sort(
+      (a, b) => a['enabled'] == b['enabled']
+          ? 0
+          : a['enabled'] == true
+          ? -1
+          : 1,
+    );
+    return models;
   }
 
   Future<Data> discoverLocal(Data c) async {
     final client = http.Client();
     try {
-      final res = await client
-          .send(_local(c, 'GET', '/api/v1/models'))
-          .timeout(const Duration(seconds: 15));
-      if (res.statusCode != 200) {
-        fail(res.statusCode == 401 ? 'LM_ACCESS' : 'LM_UNAVAILABLE');
+      Future<List> list(String path, String field) async {
+        final res = await client
+            .send(_local(c, 'GET', path))
+            .timeout(const Duration(seconds: 12));
+        if (res.statusCode != 200) _lmFailure(res.statusCode);
+        final obj = jsonDecode(
+          await res.stream.bytesToString().timeout(const Duration(seconds: 12)),
+        );
+        if (obj is! Map || obj[field] is! List) throw const FormatException();
+        return obj[field] as List;
       }
-      final rows =
-          jsonDecode(await res.stream.bytesToString())['models'] as List;
-      final models = <Data>[
-        for (final m in rows)
-          if (m['type'] == 'llm' && m['key'] != null)
-            {
-              'id': m['key'],
-              'name': m['display_name'] ?? m['key'],
-              'available': true,
-              'enabled':
-                  c['modelId'] == m['key'] ||
-                  (c['modelId'] == '' &&
-                      (m['loaded_instances'] as List).isNotEmpty),
-            },
-      ];
-      if (models.isEmpty ||
-          (c['modelId'] != '' && !models.any((m) => m['enabled'] == true))) {
-        fail('MODEL_MISSING');
-      }
-      if (!models.any((m) => m['enabled'] == true)) {
-        models.first['enabled'] = true;
-      }
+
+      final catalog = await list('/api/v1/models', 'models');
+      final visible = await list('/v1/models', 'data');
+      final models = localModels(catalog, {
+        for (final m in visible)
+          if (m['id'] is String) m['id'] as String,
+      }, c['modelId'] ?? '');
       return {...c, 'models': models};
+    } on http.ClientException {
+      throw _network;
+    } on TimeoutException {
+      throw _network;
+    } on FormatException {
+      throw const OakError(
+        'Unexpected model list. Verify the LM Studio server address and port.',
+      );
     } finally {
       client.close();
     }
@@ -242,7 +350,7 @@ class Gateway {
       final res = await client.send(req).timeout(const Duration(seconds: 150));
       if (res.statusCode != 200) {
         if (local != null) {
-          fail(res.statusCode == 401 ? 'LM_ACCESS' : 'LM_UNAVAILABLE');
+          _lmFailure(res.statusCode);
         }
         fail(jsonDecode(await res.stream.bytesToString())['error']);
       }
@@ -270,6 +378,21 @@ class Gateway {
         }
       }
       throw const OakError('The response was interrupted.');
+    } on http.ClientException {
+      if (local != null) throw _network;
+      if (choice.connection == 'owner-lm') {
+        throw const OakError(
+          'The PC gateway disconnected. Reconnect USB forwarding or set up direct LM Studio in AI settings for a new chat.',
+        );
+      }
+      rethrow;
+    } on TimeoutException {
+      if (local != null) {
+        throw const OakError(
+          'LM Studio timed out. Check whether the model finished loading and retry.',
+        );
+      }
+      rethrow;
     } finally {
       client.close();
       if (identical(client, _active)) _active = null;

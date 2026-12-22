@@ -1,0 +1,19 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Oakai Android (selected device)",
+      "type": "dart",
+      "request": "launch",
+      "program": "lib/main.dart",
+      "flutterMode": "debug"
+    },
+    {
+      "name": "Oakai web (local gateway)",
+      "type": "msedge",
+      "request": "launch",
+      "url": "http://localhost:7357",
+      "webRoot": "${workspaceFolder}/build/web"
+    }
+  ]
+}

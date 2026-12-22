@@ -1,0 +1,588 @@
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
+import 'package:material_ui/material_ui.dart';
+
+import 'session.dart';
+
+enum _Scope { all, chats, documents }
+
+class HistorySearch extends StatefulWidget {
+  const HistorySearch({
+    required this.session,
+    this.library = false,
+    this.currentOnly = false,
+    super.key,
+  });
+
+  final Session session;
+  final bool library;
+  final bool currentOnly;
+
+  @override
+  State<HistorySearch> createState() => _HistorySearchState();
+}
+
+class _Result {
+  const _Result(this.chat, this.title, this.text, {this.document = false});
+  final Data? chat;
+  final String title;
+  final String text;
+  final bool document;
+}
+
+class _HistorySearchState extends State<HistorySearch> {
+  final _input = TextEditingController();
+  final _focus = FocusNode();
+  _Scope _scope = _Scope.all;
+  RegExp? _match;
+
+  @override
+  void dispose() {
+    _input.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  void _search(String value) {
+    final query = value.trim();
+    setState(() {
+      if (query.isEmpty) _scope = _Scope.all;
+      _match = query.isEmpty
+          ? null
+          : RegExp(RegExp.escape(query), caseSensitive: false, unicode: true);
+    });
+  }
+
+  void _clear() {
+    _input.clear();
+    _search('');
+    _focus.requestFocus();
+  }
+
+  Iterable<_Result> _files(Data? chat, List messages) sync* {
+    for (final message in messages.reversed) {
+      if (message is! Map || message['files'] is! List) continue;
+      for (final file in message['files']) {
+        if (file case {'name': String name, 'text': String text}) {
+          if (_match == null ||
+              _match!.hasMatch(name) ||
+              _match!.hasMatch(text)) {
+            yield _Result(chat, name, text, document: true);
+          }
+        }
+      }
+    }
+  }
+
+  // Work only from the session snapshot. A temporary conversation has no
+  // history record and is visible only through its own Library.
+  Iterable<_Result> _results() sync* {
+    if (widget.library && widget.currentOnly) {
+      yield* _files(null, widget.session.turns);
+      return;
+    }
+    final query = _match;
+    if (!widget.library && query == null) return;
+    for (final chat in widget.session.chats) {
+      if (chat['archived'] == true) continue;
+      final messages = chat['messages'] as List? ?? const [];
+      if (!widget.library && _scope != _Scope.documents && query != null) {
+        final title = chat['title'] as String? ?? '';
+        final texts = messages.reversed
+            .whereType<Data>()
+            .map((m) => m['text'])
+            .whereType<String>();
+        final match = texts.where(query.hasMatch).firstOrNull;
+        if (match != null || query.hasMatch(title)) {
+          yield _Result(chat, title, match ?? texts.firstOrNull ?? '');
+        }
+      }
+      if (_scope != _Scope.chats) yield* _files(chat, messages);
+    }
+  }
+
+  void _open(_Result result) {
+    if (result.chat == null) {
+      Navigator.pop(context);
+      return;
+    }
+    // The chat could have changed on another device during a preview.
+    final latest = widget.session.chats
+        .where((c) => c['id'] == result.chat!['id'] && c['archived'] != true)
+        .firstOrNull;
+    if (latest == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('This chat is no longer in your history.'),
+        ),
+      );
+      return;
+    }
+    Navigator.pop(context, latest);
+  }
+
+  Future<void> _preview(_Result result) async {
+    _focus.unfocus();
+    final open = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(34)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      builder: (context) => FractionallySizedBox(
+        heightFactor: .96,
+        child: SafeArea(
+          top: false,
+          child: Column(
+            children: [
+              _header(context, result.title),
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 12,
+                  ),
+                  children: [
+                    // Render plain text even for Markdown so embedded images
+                    // and links cannot initiate requests from the preview.
+                    SelectableText(
+                      result.text,
+                      style: const TextStyle(fontSize: 16, height: 1.5),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size.fromHeight(50),
+                  ),
+                  onPressed: () => Navigator.pop(context, true),
+                  child: Text(
+                    result.chat == null ? 'Back to chat' : 'Open chat',
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (mounted && open == true) _open(result);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Scaffold(
+      backgroundColor: widget.library
+          ? colors.surfaceContainerHighest
+          : colors.surface,
+      body: SafeArea(
+        bottom: false,
+        minimum: EdgeInsets.only(top: widget.library ? 54 : 0),
+        child: Material(
+          color: colors.surface,
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(widget.library ? 38 : 0),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: SafeArea(
+            top: false,
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 760),
+                child: ListenableBuilder(
+                  listenable: widget.session,
+                  builder: (context, _) {
+                    final results = _results().toList();
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (widget.library)
+                          _header(context, 'Library')
+                        else if (_match != null)
+                          _tabs(colors),
+                        Expanded(child: _body(colors, results)),
+                        if (!widget.library ||
+                            results.isNotEmpty ||
+                            _input.text.isNotEmpty)
+                          _searchBar(colors),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _body(ColorScheme colors, List<_Result> results) {
+    if (!widget.library && _match == null) {
+      return _empty(colors, CupertinoIcons.search, 'Search chats and files');
+    }
+    if (results.isEmpty) {
+      if (widget.session.loading) {
+        return const Center(child: CircularProgressIndicator.adaptive());
+      }
+      if (_match == null) {
+        return _empty(colors, CupertinoIcons.doc_text, 'No files yet');
+      }
+      return _empty(colors, CupertinoIcons.search, 'No results', reset: true);
+    }
+    final key = ValueKey((_scope, _match?.pattern));
+    if (widget.library && _match == null) {
+      return LayoutBuilder(
+        builder: (context, box) {
+          final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+          return GridView.builder(
+            key: key,
+            padding: const EdgeInsets.fromLTRB(16, 2, 16, 18),
+            itemCount: results.length,
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: (box.maxWidth / (165 * scale)).floor().clamp(
+                1,
+                4,
+              ),
+              crossAxisSpacing: 14,
+              mainAxisSpacing: 14,
+              mainAxisExtent: 164 * scale.clamp(1, 2),
+            ),
+            itemBuilder: (_, index) => _card(colors, results[index]),
+          );
+        },
+      );
+    }
+    return ListView.builder(
+      key: key,
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      itemCount: results.length,
+      itemBuilder: (_, index) => _row(colors, results[index]),
+    );
+  }
+
+  Widget _empty(
+    ColorScheme colors,
+    IconData icon,
+    String title, {
+    bool reset = false,
+  }) {
+    final what = widget.library || _scope == _Scope.documents
+        ? 'documents'
+        : _scope == _Scope.chats
+        ? 'chats'
+        : 'chats or documents';
+    final muted = colors.onSurfaceVariant;
+    final noFiles = widget.library && !reset;
+    return Align(
+      alignment: noFiles ? Alignment.center : const Alignment(0, -.44),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (reset)
+              _tileIcon(colors, icon, filled: true)
+            else
+              Icon(icon, size: 28, color: muted),
+            SizedBox(height: reset ? 12 : 18),
+            Text(
+              title,
+              style: TextStyle(
+                fontSize: 17,
+                letterSpacing: -.3,
+                color: noFiles ? muted : colors.onSurface,
+              ),
+            ),
+            if (reset) ...[
+              const SizedBox(height: 4),
+              Text(
+                'No $what found for “${_input.text.trim()}”',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: muted, fontSize: 15),
+              ),
+              const SizedBox(height: 12),
+              FilledButton(
+                onPressed: _clear,
+                child: const Text('Clear search'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _tabs(ColorScheme colors) => SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
+    padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+    child: Row(
+      children: [
+        for (final scope in _Scope.values)
+          Semantics(
+            selected: _scope == scope,
+            child: TextButton(
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 17),
+                minimumSize: const Size(0, 42),
+                backgroundColor: _scope == scope
+                    ? colors.surfaceContainer
+                    : Colors.transparent,
+                foregroundColor: _scope == scope
+                    ? colors.onSurface
+                    : colors.onSurfaceVariant,
+                textStyle: TextStyle(
+                  fontSize: 17,
+                  fontWeight: _scope == scope
+                      ? FontWeight.w500
+                      : FontWeight.w400,
+                ),
+              ),
+              onPressed: () => setState(() => _scope = scope),
+              child: Text(switch (scope) {
+                _Scope.all => 'All',
+                _Scope.chats => 'Chats',
+                _Scope.documents => 'Documents',
+              }),
+            ),
+          ),
+      ],
+    ),
+  );
+
+  Widget _tileIcon(ColorScheme colors, IconData icon, {bool filled = false}) =>
+      Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(11),
+          color: filled ? colors.surfaceContainer : null,
+          border: filled ? null : Border.all(color: colors.outlineVariant),
+        ),
+        child: Icon(icon, size: 22, color: colors.onSurface),
+      );
+
+  Widget _card(ColorScheme colors, _Result item) => Material(
+    color: colors.surfaceContainerLow,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(16),
+      side: BorderSide(color: colors.outlineVariant),
+    ),
+    clipBehavior: Clip.antiAlias,
+    child: InkWell(
+      onTap: () => _preview(item),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Text(
+                item.text,
+                maxLines: 5,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.35,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                const Icon(CupertinoIcons.doc_text, size: 17),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    item.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w500,
+                      fontSize: 14,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Widget _row(ColorScheme colors, _Result item) => InkWell(
+    onTap: () => item.document ? _preview(item) : _open(item),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Row(
+        children: [
+          _tileIcon(
+            colors,
+            item.document
+                ? CupertinoIcons.doc_text
+                : CupertinoIcons.chat_bubble,
+            filled: item.document,
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _highlight(
+                  item.title,
+                  TextStyle(
+                    fontSize: 17,
+                    letterSpacing: -.25,
+                    color: colors.onSurface,
+                  ),
+                ),
+                const SizedBox(height: 1),
+                _highlight(
+                  item.text,
+                  TextStyle(fontSize: 13.5, color: colors.onSurfaceVariant),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _highlight(String source, TextStyle style) {
+    final match = _match!.firstMatch(source);
+    final start = match?.start ?? 0;
+    final end = match?.end ?? 0;
+    // Keep the match in the visible part of long messages and documents.
+    final leading = source
+        .substring(0, start)
+        .characters
+        .takeLast(18)
+        .toString();
+    final trailing = source.substring(end).characters.take(110).toString();
+    final space = RegExp(r'\s+');
+    return Text.rich(
+      TextSpan(
+        children: [
+          if (start > leading.length) const TextSpan(text: '…'),
+          TextSpan(text: leading.replaceAll(space, ' ')),
+          if (match != null)
+            TextSpan(
+              text: match.group(0)!.replaceAll(space, ' '),
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+          TextSpan(text: trailing.replaceAll(space, ' ')),
+        ],
+      ),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: style,
+    );
+  }
+
+  Widget _header(BuildContext context, String title) => Padding(
+    padding: const EdgeInsets.all(14),
+    child: Row(
+      children: [
+        const SizedBox(width: 48),
+        Expanded(
+          child: Text(
+            title,
+            textAlign: TextAlign.center,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontWeight: FontWeight.w600,
+              fontSize: 17,
+              letterSpacing: -.3,
+            ),
+          ),
+        ),
+        _close(context),
+      ],
+    ),
+  );
+
+  Widget _close(BuildContext context) => _floating(
+    Theme.of(context).colorScheme,
+    IconButton(
+      tooltip: 'Close',
+      onPressed: () => Navigator.pop(context),
+      icon: const Icon(CupertinoIcons.xmark, size: 21),
+    ),
+  );
+
+  Widget _floating(ColorScheme colors, Widget child) => Container(
+    constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+    decoration: BoxDecoration(
+      color: colors.surfaceContainerLowest,
+      borderRadius: BorderRadius.circular(32),
+      boxShadow: const [
+        BoxShadow(
+          color: Color(0x18000000),
+          blurRadius: 30,
+          offset: Offset(0, 6),
+        ),
+      ],
+    ),
+    child: child,
+  );
+
+  Widget _searchBar(ColorScheme colors) => Padding(
+    padding: const EdgeInsets.fromLTRB(12, 12, 12, 14),
+    child: Row(
+      children: [
+        Expanded(
+          child: _floating(
+            colors,
+            TextField(
+              controller: _input,
+              focusNode: _focus,
+              autofocus: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              textInputAction: TextInputAction.search,
+              style: const TextStyle(fontSize: 17, letterSpacing: -.25),
+              onChanged: _search,
+              decoration: InputDecoration(
+                hintText: widget.library ? 'Search documents' : 'Search',
+                hintStyle: TextStyle(
+                  color: colors.onSurface.withValues(alpha: .45),
+                ),
+                border: InputBorder.none,
+                prefixIcon: Icon(
+                  CupertinoIcons.search,
+                  size: 20,
+                  color: colors.onSurface,
+                ),
+                suffixIcon: _input.text.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: 'Clear',
+                        icon: const Icon(
+                          CupertinoIcons.xmark_circle_fill,
+                          size: 22,
+                        ),
+                        onPressed: _clear,
+                      ),
+              ),
+            ),
+          ),
+        ),
+        if (!widget.library) ...[const SizedBox(width: 12), _close(context)],
+      ],
+    ),
+  );
+}

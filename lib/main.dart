@@ -3,11 +3,13 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'chat.dart';
+import 'account.dart' show oakaiThemeMode, restoreOakaiTheme;
 import 'firebase_options.dart';
 import 'sign_in.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await restoreOakaiTheme();
   runApp(const OakaiApp());
 }
 
@@ -53,12 +55,16 @@ class OakaiApp extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    title: 'Oakai',
-    debugShowCheckedModeBanner: false,
-    theme: _theme(Brightness.light),
-    darkTheme: _theme(Brightness.dark),
-    home: const _Session(),
+  Widget build(BuildContext context) => ValueListenableBuilder<ThemeMode>(
+    valueListenable: oakaiThemeMode,
+    builder: (context, mode, _) => MaterialApp(
+      themeMode: mode,
+      title: 'Oakai',
+      debugShowCheckedModeBanner: false,
+      theme: _theme(Brightness.light),
+      darkTheme: _theme(Brightness.dark),
+      home: const _Session(),
+    ),
   );
 }
 

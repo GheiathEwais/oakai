@@ -1,0 +1,30 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Oakai: start local gateway",
+      "type": "shell",
+      "command": "npm",
+      "args": ["--prefix", "server", "start"],
+      "problemMatcher": [],
+      "presentation": { "panel": "dedicated" }
+    },
+    {
+      "label": "Oakai: rebuild web",
+      "type": "shell",
+      "command": "flutter",
+      "args": ["build", "web", "--release", "--no-web-resources-cdn"],
+      "problemMatcher": []
+    },
+    {
+      "label": "Oakai: start Android emulator",
+      "type": "shell",
+      "command": "flutter",
+      "args": ["emulators", "--launch", "${input:avd}"],
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    { "id": "avd", "type": "promptString", "description": "Android emulator ID", "default": "Medium_Phone_API_37.0" }
+  ]
+}

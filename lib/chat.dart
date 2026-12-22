@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/services.dart';
@@ -8,8 +9,19 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'session.dart';
 import 'account.dart';
-import 'brand.dart';
+
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
+import 'package:file_selector/file_selector.dart' show XTypeGroup;
+import 'package:share_plus/share_plus.dart';
+
+import 'chat_controls.dart';
+import 'voice.dart';
+import 'model_library.dart';
+import 'history_search.dart';
+import 'document.dart';
 import 'ai_settings.dart';
+
+typedef C = CupertinoIcons;
 
 class ChatView extends StatefulWidget {
   const ChatView({super.key, required this.user});
@@ -18,16 +30,52 @@ class ChatView extends StatefulWidget {
   State<ChatView> createState() => _ChatViewState();
 }
 
-class _ChatViewState extends State<ChatView> {
+class _ChatViewState extends State<ChatView>
+    with SingleTickerProviderStateMixin {
+  final fieldKey = GlobalKey();
   late final s = Session(widget.user);
-  final input = TextEditingController(), filter = TextEditingController();
+  final input = TextEditingController();
   final focus = FocusNode(), scroll = ScrollController();
-  final shell = GlobalKey<ScaffoldState>();
-  bool archive = false;
+  final files = <Data>[];
+  late final voice = VoiceController(onError: notice);
+  late final slide = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 285),
+  );
+  bool drawerOpen = false,
+      collapsed = false,
+      voiceConsent = false,
+      showDown = false;
+  bool get wide => MediaQuery.sizeOf(context).width >= 850;
+  Color get accent => oakaiAccent.value;
+  ColorScheme get colors => Theme.of(context).colorScheme;
+  bool get dark => colors.brightness == Brightness.dark;
+  Color get muted => dark ? const Color(0xffb0b0b0) : const Color(0xff5f5f5f);
+
   @override
   void initState() {
     super.initState();
     s.addListener(_onChanged);
+    scroll.addListener(() {
+      final visible = scroll.hasClients && scroll.position.extentAfter > 180;
+      if (mounted && visible != showDown) setState(() => showDown = visible);
+    });
+  }
+
+  void notice(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          duration: const Duration(seconds: 3),
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+        ),
+      );
   }
 
   void _onChanged() {
@@ -42,43 +90,235 @@ class _ChatViewState extends State<ChatView> {
   });
   @override
   void dispose() {
+    slide.dispose();
+    voice.dispose();
     s.removeListener(_onChanged);
     s.dispose();
     input.dispose();
     focus.dispose();
     scroll.dispose();
-    filter.dispose();
     super.dispose();
   }
 
-  void closeDrawer() {
-    if (shell.currentState?.isDrawerOpen == true) {
-      shell.currentState!.closeDrawer();
-    }
+  void drawer(bool open) {
+    focus.unfocus();
+    unawaited(voice.stop());
+    setState(() => drawerOpen = open);
+    slide.animateTo(open ? 1 : 0, curve: Curves.easeOutCubic);
   }
 
   void navigate(Widget page) {
-    closeDrawer();
+    drawer(false);
     Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
   }
 
   void settings() => navigate(AiSettings(session: s));
+  void account() =>
+      navigate(AccountScreen(user: widget.user, onAi: settings, session: s));
   void reset() {
-    closeDrawer();
+    drawer(false);
     input.clear();
+    files.clear();
     s.newChat();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) focus.requestFocus();
-    });
+  }
+
+  void openChat(Data chat) {
+    if (s.sending) return;
+    drawer(false);
+    input.clear();
+    files.clear();
+    s.open(chat);
+    toEnd();
+  }
+
+  Future<void> search({bool library = false, bool current = false}) async {
+    drawer(false);
+    final c = await Navigator.of(context).push<Data>(
+      MaterialPageRoute(
+        builder: (_) =>
+            HistorySearch(session: s, library: library, currentOnly: current),
+      ),
+    );
+    if (c != null && mounted) openChat(c);
   }
 
   void submit() {
-    if (input.text.trim().isEmpty || s.selected == null || s.sending) return;
+    if (input.text.trim().isEmpty || s.sending) return;
+    if (s.selected == null) {
+      picker();
+      return;
+    }
+    unawaited(voice.stop());
+    final pending = List<Data>.of(files);
     final text = input.text;
+    if (utf8.encode(text.trim()).length > 48000 || s.turns.length >= 79) {
+      notice('Start a new conversation or send a shorter message.');
+      return;
+    }
+    files.clear();
     input.clear();
-    unawaited(s.send(text));
+    focus.unfocus();
+    unawaited(
+      s.send(text, files: pending).then((_) {
+        if (mounted &&
+            s.turns.isEmpty &&
+            s.error != null &&
+            input.text.isEmpty) {
+          setState(() {
+            input.text = text;
+            files.addAll(pending);
+          });
+        }
+      }),
+    );
     toEnd();
-    focus.requestFocus();
+    if (wide) focus.requestFocus();
+  }
+
+  Future<void> useVoice({String? read, bool dictate = false}) async {
+    if (!dictate && read == null && s.selected == null) {
+      picker();
+      return;
+    }
+    if (!voiceConsent) {
+      voiceConsent =
+          await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('Use device speech services?'),
+              content: const Text(
+                'Your device or browser may send audio and reply text to its speech service, even in a local chat. Review your words before sending them to your model.',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('Continue'),
+                ),
+              ],
+            ),
+          ) ??
+          false;
+    }
+    if (!mounted || !voiceConsent) return;
+    if (read != null) {
+      await voice.read(read);
+    } else if (dictate) {
+      await voice.dictate(input);
+    } else {
+      navigate(VoicePage(session: s, voice: voice));
+    }
+  }
+
+  Future<void> share(String text) async {
+    try {
+      final result = await SharePlus.instance.share(
+        ShareParams(text: text, downloadFallbackEnabled: false),
+      );
+      if (result.status == ShareResultStatus.unavailable && mounted) {
+        await Clipboard.setData(ClipboardData(text: text));
+        notice('Sharing unavailable. Copied text.');
+      }
+    } catch (_) {
+      notice('Sharing unavailable. Use Copy instead.');
+    }
+  }
+
+  Future<void> addFile() async {
+    if (files.length >= 3) {
+      notice('Attach up to three documents per message.');
+      return;
+    }
+    try {
+      final doc = await Document.choose(
+        type: const XTypeGroup(
+          label: 'Text and Markdown',
+          extensions: ['txt', 'md', 'markdown'],
+          mimeTypes: ['text/plain', 'text/markdown'],
+        ),
+      );
+      if (doc == null || !mounted) return;
+      final used = files.fold<int>(
+        0,
+        (bytes, f) => bytes + utf8.encode(f['text']).length,
+      );
+      final bytes = await doc.readTextFile(24576 - used);
+      if (!RegExp(
+        r'\.(txt|md|markdown)$',
+        caseSensitive: false,
+      ).hasMatch(doc.name)) {
+        throw const OakError('Choose a text or Markdown document.');
+      }
+      final content = utf8.decode(bytes);
+      if (content.trim().isEmpty || content.contains('\u0000')) {
+        throw const OakError('Choose a nonempty UTF-8 document.');
+      }
+      if (mounted) {
+        setState(() => files.add({'name': doc.name, 'text': content}));
+      }
+    } on FormatException {
+      notice('Choose UTF-8 text or Markdown files totaling up to 24 KB.');
+    } catch (e) {
+      notice(friendly(e));
+    }
+  }
+
+  Future<void> plus() async {
+    focus.unfocus();
+    unawaited(voice.stop());
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black12,
+      builder: (ctx) => SafeArea(
+        child: Align(
+          alignment: Alignment.bottomLeft,
+          heightFactor: 1,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: FloatSurface(
+              child: SizedBox(
+                width: 270,
+                child: ListView(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  shrinkWrap: true,
+                  children: [
+                    for (final (icon, label) in [
+                      (C.paperclip, 'Files'),
+                      (C.book, 'Library'),
+                      (C.square_grid_2x2, 'Models and agents'),
+                      (C.waveform, 'Voice chat'),
+                    ])
+                      ListTile(
+                        leading: Icon(icon, color: colors.onSurface),
+                        title: Text(label),
+                        subtitle: label == 'Files'
+                            ? const Text('Text or Markdown')
+                            : null,
+                        onTap: () => Navigator.pop(ctx, label),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    switch (choice) {
+      case 'Files':
+        await addFile();
+      case 'Library':
+        await search(library: true);
+      case 'Models and agents':
+        await picker();
+      case 'Voice chat':
+        await useVoice();
+    }
   }
 
   Future<void> action(Data c, String act) async {
@@ -108,7 +348,7 @@ class _ChatViewState extends State<ChatView> {
               )
             : Text(
                 sync
-                    ? 'Upload this conversation to your Firebase account and keep new messages in it synced. Your model stays local.'
+                    ? 'Upload ${(c['messages'] as List).length} messages and ${(c['messages'] as List).expand((m) => m['files'] as List? ?? []).length} attached documents, including their text, to your Firebase account. New messages in this chat will sync. Your model stays local.'
                     : 'This permanently removes the conversation from your history.',
               ),
         actions: [
@@ -141,202 +381,313 @@ class _ChatViewState extends State<ChatView> {
     );
   }
 
-  Widget menu(Data c) => PopupMenuButton<String>(
+  Widget menu(Data c, {bool inChat = true}) => PopupMenuButton<String>(
     enabled: !s.sending,
     tooltip: 'Chat options',
-    icon: const Icon(Icons.more_horiz, size: 21),
-    onSelected: (v) => action(c, v),
+    padding: EdgeInsets.zero,
+    icon: const Icon(C.ellipsis, size: 23),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+    elevation: 5,
+    color: dark ? const Color(0xff282828) : Colors.white,
+    onSelected: (v) {
+      if (v == 'files') {
+        search(library: true, current: true);
+        return;
+      }
+      if (v == 'share') {
+        share(
+          [
+            for (final m in c['messages'])
+              "${m['role'] == 'user' ? 'You' : 'Oakai'}\n${m['text']}",
+          ].join('\n\n'),
+        );
+        return;
+      }
+      if (v == 'model') {
+        picker();
+        return;
+      }
+      action(c, v);
+    },
     itemBuilder: (_) => [
-      PopupMenuItem(
-        value: 'pin',
-        child: Text(c['pinned'] == true ? 'Unpin' : 'Pin'),
-      ),
-      const PopupMenuItem(value: 'rename', child: Text('Rename')),
-      if (c['local'] == true)
-        const PopupMenuItem(value: 'sync', child: Text('Sync this chat')),
-      PopupMenuItem(
-        value: 'archive',
-        child: Text(c['archived'] == true ? 'Unarchive' : 'Archive'),
-      ),
-      PopupMenuItem(
-        value: 'delete',
-        child: Text(
-          'Delete',
-          style: TextStyle(color: Theme.of(context).colorScheme.error),
+      for (final (key, label, icon) in [
+        ('share', 'Share text', C.square_arrow_up),
+        if (inChat) ('model', 'Models and agents', C.square_grid_2x2),
+        ('pin', c['pinned'] == true ? 'Unpin' : 'Pin', C.pin),
+        ('rename', 'Rename', C.pencil),
+        if (inChat) ('files', 'Uploaded files', C.paperclip),
+        if (c['local'] == true) ('sync', 'Sync this chat', C.cloud_upload),
+        (
+          'archive',
+          c['archived'] == true ? 'Unarchive' : 'Archive',
+          C.archivebox,
         ),
-      ),
+        ('delete', 'Delete', C.trash),
+      ])
+        PopupMenuItem(
+          value: key,
+          height: 43,
+          child: Row(
+            children: [
+              Icon(
+                icon,
+                size: 20,
+                color: key == 'delete' ? colors.error : colors.onSurface,
+              ),
+              const SizedBox(width: 14),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 16,
+                  color: key == 'delete' ? colors.error : colors.onSurface,
+                ),
+              ),
+            ],
+          ),
+        ),
     ],
   );
+
   Widget sidebar() {
-    final colors = Theme.of(context).colorScheme;
-    final query = filter.text.trim().toLowerCase();
-    final rows = s.chats
-        .where(
-          (c) =>
-              c['archived'] == archive &&
-              (query.isEmpty ||
-                  c['title'].toString().toLowerCase().contains(query) ||
-                  (c['messages'] as List).any(
-                    (m) => m['text'].toString().toLowerCase().contains(query),
-                  )),
-        )
-        .toList();
-    return ColoredBox(
-      color: colors.surfaceContainerLow,
+    final chats = s.chats.where((c) => c['archived'] != true);
+    final pinned = chats.where((c) => c['pinned'] == true).toList();
+    final recents = chats.where((c) => c['pinned'] != true).toList();
+    final pad = wide ? 16.0 : 24.0;
+    Widget headline(String title) => Padding(
+      padding: EdgeInsets.fromLTRB(pad, 22, 12, 8),
+      child: Text(
+        title,
+        style: TextStyle(
+          fontWeight: FontWeight.w600,
+          fontSize: wide ? 14 : 17,
+          letterSpacing: -.35,
+        ),
+      ),
+    );
+    Widget row(IconData icon, String label, VoidCallback callback) => ListTile(
+      onTap: s.sending ? null : callback,
+      contentPadding: EdgeInsets.symmetric(horizontal: pad),
+      minTileHeight: wide ? 43 : 48,
+      horizontalTitleGap: 14,
+      minLeadingWidth: 22,
+      leading: Icon(icon, size: wide ? 20 : 22, color: colors.onSurface),
+      title: Text(
+        label,
+        style: TextStyle(
+          fontSize: wide ? 15 : 17,
+          letterSpacing: -.3,
+          fontWeight: FontWeight.w500,
+        ),
+      ),
+    );
+    Widget chat(Data c) => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      child: Material(
+        color: c['id'] == s.currentId
+            ? colors.surfaceContainer
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: s.sending ? null : () => openChat(c),
+          onLongPress: s.sending ? null : () => chatActions(c),
+          onSecondaryTap: s.sending ? null : () => chatActions(c),
+          child: Container(
+            padding: EdgeInsets.only(left: pad - 8, right: wide ? 0 : 10),
+            constraints: BoxConstraints(minHeight: wide ? 42 : 48),
+            child: Row(
+              children: [
+                if (c['pinned'] == true) ...[
+                  const Icon(C.chat_bubble, size: 21),
+                  const SizedBox(width: 14),
+                ],
+                Expanded(
+                  child: Text(
+                    c['title'],
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: wide ? 14 : 17,
+                      letterSpacing: -.2,
+                    ),
+                  ),
+                ),
+                if (wide) menu(c, inChat: false),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    return Material(
+      color: wide ? colors.surfaceContainerLow : colors.surface,
       child: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 14, 12, 10),
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(10, 0, 0, 8),
+        child: Stack(
+          children: [
+            ListView(
+              padding: const EdgeInsets.only(bottom: 106),
+              children: [
+                Padding(
+                  padding: EdgeInsets.fromLTRB(pad, 10, pad, 12),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Oakai',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontSize: wide ? 20 : 23,
+                            letterSpacing: -.7,
+                          ),
+                        ),
+                      ),
+                      FloatSurface(
+                        child: chatButton(
+                          'Search chats',
+                          const Icon(C.search, size: 24),
+                          s.sending ? null : () => search(),
+                        ),
+                      ),
+                      if (wide)
+                        chatButton(
+                          'Hide sidebar',
+                          const Icon(C.sidebar_left, size: 20),
+                          () => setState(() => collapsed = true),
+                        ),
+                    ],
+                  ),
+                ),
+                row(C.book, 'Library', () => search(library: true)),
+                row(C.square_grid_2x2, 'Models and agents', settings),
+                row(
+                  C.arrow_down_circle,
+                  'Local models',
+                  () => navigate(ModelLibrary(session: s)),
+                ),
+                row(C.waveform, 'Voice', () {
+                  drawer(false);
+                  useVoice();
+                }),
+                if (pinned.isNotEmpty) ...[
+                  headline('Pinned'),
+                  ...pinned.map(chat),
+                ],
+                headline('Recents'),
+                if (recents.isEmpty)
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(pad, 12, 8, 0),
+                    child: Text(
+                      'No recent conversations',
+                      style: TextStyle(fontSize: wide ? 14 : 16, color: muted),
+                    ),
+                  ),
+                ...recents.map(chat),
+              ],
+            ),
+            Positioned(
+              bottom: 0,
+              left: 0,
+              right: 0,
+              child: Container(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      (wide ? colors.surfaceContainerLow : colors.surface)
+                          .withValues(alpha: 0),
+                      wide ? colors.surfaceContainerLow : colors.surface,
+                    ],
+                  ),
+                ),
+                padding: EdgeInsets.fromLTRB(pad + 6, 26, pad, 14),
                 child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const OakaiMark(size: 26),
-                    const SizedBox(width: 8),
-                    const Expanded(
-                      child: Text(
-                        'Oakai',
-                        style: TextStyle(
-                          fontSize: 21,
-                          letterSpacing: -.6,
-                          fontWeight: FontWeight.w600,
+                    FloatSurface(
+                      fill: accent,
+                      child: TextButton.icon(
+                        style: TextButton.styleFrom(
+                          foregroundColor: accent.computeLuminance() > .55
+                              ? Colors.black
+                              : Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 19),
+                          minimumSize: const Size(108, 48),
+                        ),
+                        onPressed: s.sending ? null : reset,
+                        icon: const Icon(C.square_pencil, size: 22),
+                        label: const Text(
+                          'Chat',
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                     ),
-                    IconButton(
-                      tooltip: 'New chat',
-                      onPressed: s.sending ? null : reset,
-                      icon: const Icon(Icons.edit_square, size: 21),
+                    FloatSurface(
+                      child: chatButton(
+                        'Settings',
+                        const Icon(C.gear_alt, size: 25),
+                        s.sending ? null : account,
+                        size: 48,
+                      ),
                     ),
                   ],
                 ),
               ),
-              TextField(
-                controller: filter,
-                onChanged: (_) => setState(() {}),
-                decoration: InputDecoration(
-                  isDense: true,
-                  hintText: 'Search chats',
-                  prefixIcon: const Icon(Icons.search, size: 21),
-                  filled: true,
-                  fillColor: colors.surface,
-                  border: OutlineInputBorder(
-                    borderSide: BorderSide.none,
-                    borderRadius: BorderRadius.circular(28),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              ListTile(
-                leading: const Icon(Icons.tune, size: 21),
-                title: const Text('Models and agents'),
-                onTap: settings,
-                enabled: !s.sending,
-              ),
-              Row(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.only(left: 14),
-                    child: Text(
-                      archive ? 'Archived' : 'Recent',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w600,
-                        color: colors.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                  const Spacer(),
-                  IconButton(
-                    tooltip: archive ? 'Show recent' : 'Show archived',
-                    onPressed: () => setState(() => archive = !archive),
-                    icon: Icon(
-                      archive ? Icons.history : Icons.archive_outlined,
-                      size: 19,
-                    ),
-                  ),
-                ],
-              ),
-              Expanded(
-                child: rows.isEmpty
-                    ? Padding(
-                        padding: const EdgeInsets.all(20),
-                        child: Text(
-                          filter.text.isNotEmpty
-                              ? 'No matches'
-                              : archive
-                              ? 'No archived chats'
-                              : 'No conversations yet',
-                          style: TextStyle(
-                            color: colors.onSurfaceVariant,
-                            fontSize: 14,
-                          ),
-                        ),
-                      )
-                    : ListView.builder(
-                        itemCount: rows.length,
-                        itemBuilder: (_, i) {
-                          final c = rows[i];
-                          return ListTile(
-                            dense: true,
-                            selected: c['id'] == s.currentId,
-                            selectedTileColor: colors.surfaceContainerHighest,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                            contentPadding: const EdgeInsets.only(left: 14),
-                            title: Text(
-                              c['title'],
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            leading: c['pinned'] == true
-                                ? const Icon(Icons.push_pin_outlined, size: 16)
-                                : c['local'] == true
-                                ? const Icon(Icons.devices, size: 16)
-                                : null,
-                            trailing: menu(c),
-                            enabled: !s.sending,
-                            onTap: () {
-                              closeDrawer();
-                              input.clear();
-                              s.open(c);
-                              toEnd();
-                            },
-                          );
-                        },
-                      ),
-              ),
-              const Divider(height: 14),
-              ListTile(
-                leading: CircleAvatar(
-                  radius: 17,
-                  backgroundColor: const Color(0xff107f72),
-                  foregroundColor: Colors.white,
-                  child: Text(
-                    (widget.user.email ?? 'O').characters.first.toUpperCase(),
-                    style: const TextStyle(fontSize: 15),
-                  ),
-                ),
-                title: Text(
-                  widget.user.email ?? 'Account',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 14),
-                ),
-                trailing: const Icon(Icons.settings_outlined, size: 20),
-                onTap: () =>
-                    navigate(AccountScreen(user: widget.user, onAi: settings)),
-                enabled: !s.sending,
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
   }
 
+  Future<void> chatActions(Data c) async {
+    final value = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
+              child: Text(
+                c['title'],
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w600,
+                  fontSize: 17,
+                ),
+              ),
+            ),
+            for (final (key, label, icon) in [
+              ('pin', c['pinned'] == true ? 'Unpin' : 'Pin', C.pin),
+              ('rename', 'Rename', C.pencil),
+              if (c['local'] == true)
+                ('sync', 'Sync this chat', C.cloud_upload),
+              ('archive', 'Archive', C.archivebox),
+              ('delete', 'Delete', C.trash),
+            ])
+              ListTile(
+                leading: Icon(
+                  icon,
+                  color: key == 'delete' ? colors.error : colors.onSurface,
+                ),
+                title: Text(label),
+                onTap: () => Navigator.pop(ctx, key),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (mounted && value != null) await action(c, value);
+  }
+
   Future<void> picker() async {
+    unawaited(voice.stop());
     if (s.choices.isEmpty) {
       settings();
       return;
@@ -364,7 +715,13 @@ class _ChatViewState extends State<ChatView> {
                       : Icons.cloud_outlined,
                 ),
                 title: Text(c.label),
-                subtitle: Text(c.provider),
+                subtitle: Text(
+                  c.connection == 'owner-lm'
+                      ? 'LM Studio · PC gateway'
+                      : c.isLocal && c.connection != 'gguf'
+                      ? '${c.provider} · Direct LAN'
+                      : c.provider,
+                ),
                 trailing: c.id == s.selected?.id
                     ? const Icon(Icons.check)
                     : null,
@@ -414,35 +771,63 @@ class _ChatViewState extends State<ChatView> {
 
   Widget message(int i) {
     final m = s.turns[i];
-    final mine = m['role'] == 'user', last = i == s.turns.length - 1;
+    final last = i == s.turns.length - 1;
     final text = m['text'] as String;
-    final colors = Theme.of(context).colorScheme;
-    if (mine) {
+    if (m['role'] == 'user') {
+      final bubble = dark
+          ? Color.alphaBlend(accent.withValues(alpha: .3), colors.surface)
+          : Color.alphaBlend(accent.withValues(alpha: .12), Colors.white);
+      final ink = dark ? Colors.white : Color.lerp(accent, Colors.black, .32)!;
       return Align(
         alignment: Alignment.centerRight,
-        child: Container(
+        child: ConstrainedBox(
           constraints: BoxConstraints(
-            maxWidth: MediaQuery.sizeOf(context).width.clamp(0, 740) * .76,
+            maxWidth: MediaQuery.sizeOf(context).width.clamp(0, 730) * .75,
           ),
-          margin: const EdgeInsets.only(bottom: 24, top: 10),
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(24),
-            color: colors.surfaceContainer,
-          ),
-          child: SelectableText(
-            text,
-            style: const TextStyle(fontSize: 16, height: 1.45),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              for (final file in m['files'] as List? ?? [])
+                ActionChip(
+                  avatar: const Icon(C.doc_text, size: 17),
+                  label: Text(file['name'], overflow: TextOverflow.ellipsis),
+                  onPressed: () => search(library: true, current: true),
+                ),
+              Container(
+                margin: const EdgeInsets.only(bottom: 28, top: 5),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: bubble,
+                  borderRadius: BorderRadius.circular(22),
+                ),
+                child: SelectableText(
+                  text,
+                  style: TextStyle(
+                    fontSize: 17,
+                    height: 1.45,
+                    letterSpacing: -.2,
+                    color: ink,
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       );
     }
     if (text.isEmpty) {
-      return const Align(
+      return Align(
         alignment: Alignment.centerLeft,
-        child: SizedBox.square(
-          dimension: 16,
-          child: CircularProgressIndicator(strokeWidth: 2),
+        child: Container(
+          width: 14,
+          height: 14,
+          decoration: BoxDecoration(
+            color: colors.onSurface,
+            shape: BoxShape.circle,
+          ),
         ),
       );
     }
@@ -454,11 +839,21 @@ class _ChatViewState extends State<ChatView> {
           selectable: true,
           shrinkWrap: true,
           styleSheet: MarkdownStyleSheet(
-            p: TextStyle(fontSize: 16, height: 1.6, color: colors.onSurface),
+            p: TextStyle(
+              fontSize: 17,
+              height: 1.48,
+              letterSpacing: -.15,
+              color: colors.onSurface,
+            ),
+            h1: const TextStyle(fontSize: 23, fontWeight: FontWeight.w600),
+            h2: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+            h3: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+            strong: const TextStyle(fontWeight: FontWeight.w600),
+            blockSpacing: 14,
+            listIndent: 23,
             code: TextStyle(
               fontFamily: 'monospace',
               fontSize: 14,
-              color: colors.onSurface,
               backgroundColor: colors.surfaceContainer,
             ),
             codeblockDecoration: BoxDecoration(
@@ -475,310 +870,774 @@ class _ChatViewState extends State<ChatView> {
           },
         ),
         if (!last || !s.sending)
-          Row(
-            children: [
-              IconButton(
-                tooltip: 'Copy',
-                icon: const Icon(Icons.copy_outlined, size: 17),
-                onPressed: () {
-                  Clipboard.setData(ClipboardData(text: text));
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Copied'),
-                      duration: Duration(seconds: 1),
-                    ),
-                  );
-                },
-              ),
-              if (last)
-                IconButton(
-                  tooltip: 'Regenerate',
-                  onPressed: s.selected == null ? null : s.retry,
-                  icon: const Icon(Icons.refresh, size: 20),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Wrap(
+              children: [
+                chatButton(
+                  'Copy',
+                  Icon(C.doc_on_doc, color: muted, size: 17),
+                  () async {
+                    await Clipboard.setData(ClipboardData(text: text));
+                    notice('Message copied');
+                  },
+                  size: 34,
                 ),
-              if (!s.temporary && !s.sending && s.current != null)
-                IconButton(
-                  tooltip: 'Branch in new chat',
-                  onPressed: s.selected == null
-                      ? null
-                      : () async {
-                          await s.branch(i);
-                          if (mounted) toEnd();
-                        },
-                  icon: const Icon(Icons.fork_right_rounded, size: 20),
-                ),
-              Expanded(
-                child: Text(
-                  m['model'] ?? '',
-                  style: TextStyle(
-                    color: colors.onSurfaceVariant,
-                    fontSize: 12,
+                chatButton(
+                  voice.speaking ? 'Stop reading' : 'Read aloud',
+                  Icon(
+                    voice.speaking ? C.stop_fill : C.speaker_2,
+                    color: muted,
+                    size: 18,
                   ),
-                  overflow: TextOverflow.ellipsis,
+                  () => useVoice(read: text),
+                  size: 34,
                 ),
-              ),
-            ],
+                if (!s.temporary && s.current != null)
+                  for (final vote in [1, -1])
+                    chatButton(
+                      vote == 1 ? 'Helpful' : 'Not helpful',
+                      Icon(
+                        vote == 1
+                            ? (m['rating'] == vote
+                                  ? C.hand_thumbsup_fill
+                                  : C.hand_thumbsup)
+                            : (m['rating'] == vote
+                                  ? C.hand_thumbsdown_fill
+                                  : C.hand_thumbsdown),
+                        color: muted,
+                        size: 17,
+                      ),
+                      s.sending
+                          ? null
+                          : () async {
+                              await s.rate(i, vote);
+                              if (s.error == null) {
+                                notice('Feedback saved in this chat.');
+                              }
+                            },
+                      size: 34,
+                      selected: m['rating'] == vote,
+                    ),
+                chatButton(
+                  'Share response',
+                  Icon(C.square_arrow_up, color: muted, size: 17),
+                  () => share(text),
+                  size: 34,
+                ),
+                PopupMenuButton<String>(
+                  tooltip: 'Response options',
+                  padding: EdgeInsets.zero,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(22),
+                  ),
+                  onSelected: (value) async {
+                    if (value == 'retry') {
+                      await s.retry();
+                    }
+                    if (value == 'branch') {
+                      await s.branch(i);
+                      if (mounted) toEnd();
+                    }
+                    if (value == 'models') picker();
+                  },
+                  itemBuilder: (_) => [
+                    PopupMenuItem(
+                      value: 'models',
+                      enabled: !s.sending,
+                      child: Text(m['model'] ?? 'Models and agents'),
+                    ),
+                    if (last)
+                      PopupMenuItem(
+                        value: 'retry',
+                        enabled: s.selected != null && !s.sending,
+                        child: const Text('Retry'),
+                      ),
+                    if (!s.temporary && s.current != null)
+                      PopupMenuItem(
+                        value: 'branch',
+                        enabled: s.selected != null && !s.sending,
+                        child: const Text('Branch in new chat'),
+                      ),
+                  ],
+                  child: SizedBox.square(
+                    dimension: 34,
+                    child: Icon(C.ellipsis, color: muted, size: 18),
+                  ),
+                ),
+              ],
+            ),
           ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 12),
       ],
     );
   }
 
   Widget composer() {
-    final color = Theme.of(context).colorScheme;
     final unavailable = s.turns.isNotEmpty && s.selected == null && !s.loading;
-    return Padding(
-      key: const ValueKey('chat-composer'),
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 14),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (s.error != null)
-            Row(
-              children: [
-                Expanded(
-                  child: Text(s.error!, style: TextStyle(color: color.error)),
-                ),
-                if (!s.sending && s.turns.isNotEmpty)
-                  TextButton(onPressed: s.retry, child: const Text('Retry')),
-                IconButton(
-                  onPressed: s.clear,
-                  icon: const Icon(Icons.close, size: 18),
-                ),
-              ],
+    return ValueListenableBuilder(
+      valueListenable: input,
+      builder: (context, value, _) {
+        final expanded = value.text.isNotEmpty || files.isNotEmpty;
+        final sendable = value.text.trim().isNotEmpty;
+        final compact =
+            MediaQuery.sizeOf(context).height -
+                MediaQuery.viewInsetsOf(context).bottom <
+            450;
+        final field = Focus(
+          key: fieldKey,
+          onKeyEvent: (_, event) {
+            if (event.logicalKey == LogicalKeyboardKey.enter &&
+                !HardwareKeyboard.instance.isShiftPressed &&
+                input.value.composing.isCollapsed) {
+              if (event is KeyDownEvent) submit();
+              return KeyEventResult.handled;
+            }
+            return KeyEventResult.ignored;
+          },
+          child: TextField(
+            controller: input,
+            focusNode: focus,
+            minLines: 1,
+            maxLines: compact ? 2 : 5,
+            maxLength: 12000,
+            textInputAction: TextInputAction.newline,
+            style: const TextStyle(
+              fontSize: 17,
+              letterSpacing: -.25,
+              height: 1.4,
             ),
-          if (unavailable)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: Text(
-                'Reconnect the original model to continue this chat.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: color.onSurfaceVariant),
+            decoration: InputDecoration(
+              hintText: voice.listening ? 'Listening…' : 'Ask Oakai',
+              isCollapsed: true,
+              hintStyle: TextStyle(
+                color: dark ? Colors.white54 : const Color(0xff888888),
               ),
+              border: InputBorder.none,
+              counterText: '',
             ),
-          if (!s.loading && s.selected == null)
-            FilledButton(
-              onPressed: unavailable || s.choices.isEmpty ? settings : picker,
-              child: Text(
-                unavailable
-                    ? 'Open AI settings'
-                    : s.choices.isEmpty
-                    ? 'Connect a provider'
-                    : 'Choose an available model',
-              ),
-            )
-          else
-            Container(
-              padding: const EdgeInsets.all(7),
-              decoration: BoxDecoration(
-                color: color.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(30),
-                border: Border.all(color: color.outlineVariant),
-                boxShadow: [
-                  BoxShadow(
-                    blurRadius: 16,
-                    color: Colors.black.withValues(alpha: .05),
+          ),
+        );
+        final side = expanded || wide || MediaQuery.sizeOf(context).width < 360
+            ? 12.0
+            : 33.0;
+        return Padding(
+          padding: EdgeInsets.fromLTRB(
+            side,
+            5,
+            side,
+            MediaQuery.viewInsetsOf(context).bottom > 0 ? 8 : 14,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (s.error != null)
+                Material(
+                  color: colors.errorContainer,
+                  borderRadius: BorderRadius.circular(20),
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 14),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            s.error!,
+                            maxLines: 4,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: colors.onErrorContainer,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                        if (!s.sending &&
+                            s.turns.isNotEmpty &&
+                            s.selected != null)
+                          TextButton(
+                            onPressed: s.retry,
+                            child: const Text('Retry'),
+                          ),
+                        chatButton(
+                          'Dismiss error',
+                          const Icon(C.xmark, size: 15),
+                          s.clear,
+                        ),
+                      ],
+                    ),
                   ),
-                ],
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  IconButton(
-                    tooltip: 'Models and agents',
-                    onPressed: s.sending ? null : picker,
-                    icon: const Icon(Icons.tune, size: 22),
+                ),
+              if (unavailable)
+                TextButton(
+                  onPressed: settings,
+                  child: const Text(
+                    'Reconnect the original model in AI settings',
                   ),
-                  Expanded(
-                    child: Focus(
-                      onKeyEvent: (_, event) {
-                        if (event.logicalKey == LogicalKeyboardKey.enter &&
-                            !HardwareKeyboard.instance.isShiftPressed &&
-                            input.value.composing.isCollapsed) {
-                          if (event is KeyDownEvent) submit();
-                          return KeyEventResult.handled;
-                        }
-                        return KeyEventResult.ignored;
-                      },
-                      child: TextField(
-                        focusNode: focus,
-                        controller: input,
-                        minLines: 1,
-                        maxLines: 6,
-                        maxLength: 12000,
-                        textInputAction: TextInputAction.newline,
-                        decoration: const InputDecoration(
-                          hintText: 'Ask Oakai',
-                          border: InputBorder.none,
-                          counterText: '',
+                ),
+              if (!unavailable)
+                FloatSurface(
+                  fill: dark
+                      ? const Color(0xff262626)
+                      : const Color(0xfffcfcfc),
+                  radius: 26,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (files.isNotEmpty)
+                        SizedBox(
+                          height: 52,
+                          child: ListView(
+                            scrollDirection: Axis.horizontal,
+                            padding: const EdgeInsets.fromLTRB(15, 8, 10, 0),
+                            children: [
+                              for (final file in files)
+                                InputChip(
+                                  label: Text(file['name']),
+                                  avatar: const Icon(C.doc_text),
+                                  onDeleted: () =>
+                                      setState(() => files.remove(file)),
+                                ),
+                            ],
+                          ),
+                        ),
+                      if (expanded)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+                          child: field,
+                        ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(2, 2, 8, 2),
+                        child: Row(
+                          children: [
+                            chatButton(
+                              'Add attachment or tool',
+                              const Icon(C.plus, size: 24),
+                              s.sending ? null : plus,
+                            ),
+                            if (expanded)
+                              const Spacer()
+                            else
+                              Expanded(
+                                child: Padding(
+                                  padding: const EdgeInsets.only(left: 3),
+                                  child: field,
+                                ),
+                              ),
+                            chatButton(
+                              voice.listening ? 'Stop dictation' : 'Dictate',
+                              Icon(
+                                C.mic,
+                                size: 24,
+                                color: voice.listening
+                                    ? accent
+                                    : colors.onSurface,
+                              ),
+                              s.sending ? null : () => useVoice(dictate: true),
+                            ),
+                            const SizedBox(width: 6),
+                            Material(
+                              color: s.sending ? colors.onSurface : accent,
+                              shape: const CircleBorder(),
+                              child: chatButton(
+                                s.sending
+                                    ? 'Stop'
+                                    : sendable
+                                    ? 'Send'
+                                    : 'Voice chat',
+                                s.sending
+                                    ? Icon(
+                                        C.stop_fill,
+                                        color: colors.surface,
+                                        size: 16,
+                                      )
+                                    : sendable
+                                    ? const Icon(
+                                        Icons.arrow_upward_rounded,
+                                        size: 22,
+                                        color: Colors.white,
+                                      )
+                                    : const ChatGlyph(
+                                        'wave',
+                                        size: 20,
+                                        color: Colors.white,
+                                      ),
+                                s.sending
+                                    ? s.stop
+                                    : sendable
+                                    ? submit
+                                    : () => useVoice(),
+                                size: 33,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ),
+                    ],
                   ),
-                  ValueListenableBuilder(
-                    valueListenable: input,
-                    builder: (_, value, _) => IconButton.filled(
-                      tooltip: s.sending ? 'Stop' : 'Send',
-                      onPressed: s.sending
-                          ? s.stop
-                          : value.text.trim().isEmpty || s.loading
-                          ? null
-                          : submit,
-                      icon: Icon(
-                        s.sending
-                            ? Icons.stop_rounded
-                            : Icons.arrow_upward_rounded,
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget header() {
+    final has = s.turns.isNotEmpty;
+    final model = s.selected;
+    final name = model?.label ?? (s.choices.isEmpty ? 'Connect' : 'Models');
+    // Always name the active model or agent; long names ellipsize and the
+    // tooltip keeps the full label and provider. Bedrock inference profiles
+    // prefix their geography, which the pill does not need.
+    final short = name.replaceFirst(
+      RegExp(r'^(US|EU|APAC|AU|JP|CA|Global)\s+'),
+      '',
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+      child: Row(
+        children: [
+          if (!wide || collapsed)
+            FloatSurface(
+              child: chatButton(
+                'Open sidebar',
+                const ChatGlyph('menu'),
+                () => wide ? setState(() => collapsed = false) : drawer(true),
+              ),
+            ),
+          if (!has || wide) ...[
+            const SizedBox(width: 12),
+            Expanded(
+              // heightFactor keeps the header as tall as its controls; an
+              // unbounded Align would stretch the row to the full pane.
+              child: Align(
+                alignment: Alignment.centerLeft,
+                heightFactor: 1,
+                child: FloatSurface(
+                  child: Tooltip(
+                    message: model == null
+                        ? 'Models and agents'
+                        : '${model.label} · ${model.provider}',
+                    child: TextButton(
+                      onPressed: s.sending ? null : picker,
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(80, 44),
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ChatGlyph('star', size: 21, color: accent),
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              short,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: accent,
+                                fontSize: 17,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: -.4,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(width: 10),
+          if (!has) ...[
+            FloatSurface(
+              fill: s.temporary ? colors.onSurface : null,
+              child: chatButton(
+                s.temporary ? 'Use chat history' : 'Temporary chat',
+                ChatGlyph(
+                  'temporary',
+                  color: s.temporary ? colors.surface : null,
+                ),
+                s.toggleTemporary,
+              ),
+            ),
+          ] else ...[
+            if (!wide) const Spacer(),
+            FloatSurface(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  chatButton(
+                    'New chat',
+                    const Icon(C.square_pencil, size: 23),
+                    s.sending ? null : reset,
+                  ),
+                  if (s.current != null)
+                    SizedBox.square(dimension: 44, child: menu(s.current!))
+                  else
+                    chatButton(
+                      'Models and agents',
+                      const Icon(C.ellipsis, size: 22),
+                      s.sending ? null : picker,
+                    ),
                 ],
               ),
             ),
-          if (s.temporary || s.selected?.isLocal == true)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Text(
-                s.temporary
-                    ? 'Temporary · No Oakai history. Your provider may retain messages.'
-                    : s.localOnly
-                    ? 'Local chat · Saved on this device'
-                    : 'Local model · Chat synced',
-                style: TextStyle(fontSize: 12, color: color.onSurfaceVariant),
-              ),
-            ),
+          ],
         ],
       ),
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final wide = MediaQuery.sizeOf(context).width >= 850;
-    final has = s.turns.isNotEmpty;
-    return Scaffold(
-      key: shell,
-      drawer: wide ? null : Drawer(child: sidebar()),
-      body: Row(
-        children: [
-          if (wide) SizedBox(width: 275, child: sidebar()),
-          Expanded(
-            child: SafeArea(
-              child: Column(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
-                    child: Row(
-                      children: [
-                        if (!wide)
-                          IconButton(
-                            onPressed: () => shell.currentState?.openDrawer(),
-                            tooltip: 'Open sidebar',
-                            icon: const Icon(Icons.menu_rounded),
-                          ),
-                        Flexible(
-                          child: TextButton(
-                            onPressed: s.sending ? null : picker,
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    s.selected?.label ??
-                                        (has ? 'Model unavailable' : 'Oakai'),
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontSize: 17,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                                const Icon(
-                                  Icons.keyboard_arrow_down_rounded,
-                                  size: 19,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const Spacer(),
-                        if (!has && s.selected != null)
-                          IconButton(
-                            tooltip: s.temporary
-                                ? 'Use chat history'
-                                : 'Temporary chat',
-                            isSelected: s.temporary,
-                            onPressed: s.toggleTemporary,
-                            selectedIcon: const Icon(Icons.visibility_off),
-                            icon: const Icon(Icons.visibility_off_outlined),
-                          ),
-                        if (!wide)
-                          IconButton(
-                            onPressed: s.sending ? null : reset,
-                            tooltip: 'New chat',
-                            icon: const Icon(Icons.edit_square, size: 21),
-                          ),
-                        if (s.current != null) menu(s.current!),
-                      ],
-                    ),
-                  ),
-                  Expanded(
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 800),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            if (has)
-                              Expanded(
-                                child: ListView.builder(
-                                  controller: scroll,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 22,
-                                    vertical: 16,
-                                  ),
-                                  itemCount: s.turns.length,
-                                  itemBuilder: (_, i) => message(i),
-                                ),
-                              )
-                            else ...[
-                              if (!wide) const Spacer(),
-                              if (s.loading)
-                                const CircularProgressIndicator.adaptive()
-                              else ...[
-                                const OakaiMark(size: 44),
-                                const SizedBox(height: 18),
-                                Text(
-                                  s.choices.isEmpty
-                                      ? 'Set up Oakai'
-                                      : s.temporary
-                                      ? 'Temporary chat'
-                                      : 'What can I help with?',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: wide ? 32 : 26,
-                                    fontWeight: FontWeight.w500,
-                                    letterSpacing: -.8,
-                                  ),
-                                ),
-                              ],
-                              if (!wide)
-                                const Spacer()
-                              else
-                                const SizedBox(height: 22),
-                            ],
-                            composer(),
-                            if (!has && wide) const SizedBox(height: 86),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
+  Widget suggestions() {
+    Widget suggestion(IconData icon, String title, VoidCallback tap) => InkWell(
+      borderRadius: BorderRadius.circular(20),
+      onTap: tap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Row(
+          children: [
+            Icon(icon, size: 20, color: muted),
+            const SizedBox(width: 16),
+            Flexible(
+              child: Text(
+                title,
+                style: TextStyle(
+                  fontSize: 17,
+                  height: 1.36,
+                  color: muted,
+                  letterSpacing: -.25,
+                ),
               ),
             ),
-          ),
+          ],
+        ),
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (s.selected == null)
+            suggestion(
+              C.desktopcomputer,
+              s.choices.isEmpty ? 'Connect a provider' : 'Choose a model',
+              picker,
+            )
+          else
+            suggestion(C.waveform, 'Start a voice chat', () => useVoice()),
+          suggestion(C.doc_text, 'Add a document', addFile),
+          suggestion(C.pencil, 'Write or edit', () {
+            const v = 'Help me write ';
+            input.value = TextEditingValue(
+              text: v,
+              selection: TextSelection.collapsed(offset: v.length),
+            );
+            focus.requestFocus();
+          }),
         ],
       ),
     );
   }
+
+  Widget mainPane() {
+    final has = s.turns.isNotEmpty;
+    final editing =
+        MediaQuery.viewInsetsOf(context).bottom > 0 ||
+        focus.hasFocus ||
+        input.text.isNotEmpty ||
+        files.isNotEmpty;
+    return Material(
+      color: colors.surface,
+      child: SafeArea(
+        child: Stack(
+          children: [
+            if (has)
+              Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 770),
+                  child: ListView.builder(
+                    controller: scroll,
+                    padding: const EdgeInsets.fromLTRB(16, 77, 16, 186),
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
+                    itemCount: s.turns.length,
+                    itemBuilder: (_, i) => message(i),
+                  ),
+                ),
+              ),
+            if (!has)
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: focus.unfocus,
+                ),
+              ),
+            if (has)
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: 78,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          colors.surface,
+                          colors.surface.withValues(alpha: .0),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            Align(alignment: Alignment.topCenter, child: header()),
+            Align(
+              alignment: wide && !has
+                  ? Alignment.center
+                  : Alignment.bottomCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 780),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (showDown && has)
+                      FloatSurface(
+                        child: chatButton(
+                          'Scroll to bottom',
+                          const Icon(C.arrow_down, size: 20),
+                          toEnd,
+                          size: 38,
+                        ),
+                      ),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        reverse: true,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                colors.surface.withValues(alpha: 0),
+                                colors.surface.withValues(alpha: .94),
+                                (dark ? Colors.black : const Color(0xfff8f8f8))
+                                    .withValues(alpha: .98),
+                              ],
+                              stops: const [0, .52, 1],
+                            ),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (!has && !editing && s.temporary)
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    28,
+                                    12,
+                                    28,
+                                    30,
+                                  ),
+                                  child: Column(
+                                    children: [
+                                      const Text(
+                                        'Temporary chat',
+                                        style: TextStyle(
+                                          fontSize: 22,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 8),
+                                      Text(
+                                        'This chat won’t appear in your history. Your provider may retain messages.',
+                                        style: TextStyle(
+                                          color: muted,
+                                          fontSize: 15,
+                                        ),
+                                        textAlign: TextAlign.center,
+                                      ),
+                                    ],
+                                  ),
+                                )
+                              else if (!has && wide)
+                                const Padding(
+                                  padding: EdgeInsets.only(bottom: 24),
+                                  child: Text(
+                                    'What can I help with?',
+                                    style: TextStyle(
+                                      fontSize: 32,
+                                      fontWeight: FontWeight.w500,
+                                      letterSpacing: -1,
+                                    ),
+                                  ),
+                                )
+                              else if (!has && !editing && !s.loading)
+                                suggestions()
+                              else
+                                const SizedBox(height: 10),
+                              composer(),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (wide && !has && !editing && !s.temporary)
+                      Wrap(
+                        alignment: WrapAlignment.center,
+                        spacing: 10,
+                        children: [
+                          ActionChip(
+                            avatar: const Icon(C.waveform, size: 18),
+                            label: const Text('Voice chat'),
+                            onPressed: () => useVoice(),
+                          ),
+                          ActionChip(
+                            avatar: const Icon(C.paperclip, size: 18),
+                            label: const Text('Add a document'),
+                            onPressed: addFile,
+                          ),
+                          ActionChip(
+                            avatar: const Icon(C.square_grid_2x2, size: 18),
+                            label: const Text('Models and agents'),
+                            onPressed: picker,
+                          ),
+                        ],
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([oakaiAccent, voice, focus, input]),
+    builder: (context, _) => PopScope(
+      canPop: !drawerOpen || wide,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) drawer(false);
+      },
+      child: Scaffold(
+        body: wide
+            ? Row(
+                children: [
+                  if (!collapsed) SizedBox(width: 275, child: sidebar()),
+                  Expanded(child: mainPane()),
+                ],
+              )
+            : LayoutBuilder(
+                builder: (context, box) {
+                  final width = (box.maxWidth * .765).clamp(0.0, 360.0);
+                  void drag(DragUpdateDetails d) {
+                    if (width > 0) {
+                      slide.value = (slide.value + d.delta.dx / width).clamp(
+                        0.0,
+                        1.0,
+                      );
+                    }
+                  }
+
+                  void end(DragEndDetails d) {
+                    final speed = d.primaryVelocity ?? 0;
+                    drawer(speed.abs() > 200 ? speed > 0 : slide.value > .5);
+                  }
+
+                  return AnimatedBuilder(
+                    animation: slide,
+                    child: mainPane(),
+                    builder: (ctx, pane) {
+                      final t = slide.value;
+                      return Stack(
+                        children: [
+                          if (t > 0)
+                            Positioned(
+                              left: 0,
+                              top: 0,
+                              bottom: 0,
+                              width: width,
+                              child: GestureDetector(
+                                onHorizontalDragUpdate: drag,
+                                onHorizontalDragEnd: end,
+                                child: sidebar(),
+                              ),
+                            ),
+                          Positioned(
+                            top: 0,
+                            bottom: 0,
+                            left: width * t,
+                            width: box.maxWidth,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(56 * t),
+                                boxShadow: [
+                                  if (t > 0)
+                                    BoxShadow(
+                                      color: Colors.black.withValues(
+                                        alpha: .12 * t,
+                                      ),
+                                      blurRadius: 34,
+                                      offset: const Offset(-6, 0),
+                                    ),
+                                ],
+                              ),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(56 * t),
+                                child: Stack(
+                                  children: [
+                                    IgnorePointer(
+                                      ignoring: t > 0,
+                                      child: ExcludeSemantics(
+                                        excluding: t > 0,
+                                        child: pane!,
+                                      ),
+                                    ),
+                                    if (t > 0)
+                                      Positioned.fill(
+                                        child: GestureDetector(
+                                          onTap: () => drawer(false),
+                                          onHorizontalDragUpdate: drag,
+                                          onHorizontalDragEnd: end,
+                                          child: ColoredBox(
+                                            color: colors.surface.withValues(
+                                              alpha: .52 * t,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (t == 0)
+                            Positioned(
+                              top: 0,
+                              left: 0,
+                              bottom: 0,
+                              width: 24,
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.translucent,
+                                onHorizontalDragUpdate: drag,
+                                onHorizontalDragEnd: end,
+                              ),
+                            ),
+                        ],
+                      );
+                    },
+                  );
+                },
+              ),
+      ),
+    ),
+  );
 }

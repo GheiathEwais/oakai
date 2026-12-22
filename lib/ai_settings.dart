@@ -18,6 +18,19 @@ class AiSettings extends StatefulWidget {
 class _AiSettingsState extends _SettingsState<AiSettings> {
   Session get controller => widget.session;
 
+  Future<void> _direct() async {
+    final existing = controller.device.map((c) => c['id']).toSet();
+    final saved = await _open(
+      context,
+      _ConnectionEditor(controller: controller, type: 'lmstudio'),
+    );
+    if (!mounted || saved != true) return;
+    final added = controller.device
+        .where((c) => !existing.contains(c['id']))
+        .firstOrNull;
+    if (added != null) _openModels(added['id']);
+  }
+
   Future<void> _addConnection() async {
     final type = await _choose<String>(
       context,
@@ -100,10 +113,19 @@ class _AiSettingsState extends _SettingsState<AiSettings> {
         children: [
           _Section(
             title: 'Connections',
-            note: connections.isEmpty
-                ? 'Connect your LM Studio server or a cloud provider to choose your first model.'
-                : 'Open a connection to refresh its models or choose which ones appear in chat.',
+            note:
+                controller.gatewayError ??
+                (connections.isEmpty
+                    ? 'Connect your LM Studio server or a cloud provider to choose your first model.'
+                    : 'Open a connection to refresh its models or choose which ones appear in chat.'),
             children: [
+              if (controller.device.isEmpty)
+                _Row(
+                  title: 'Connect LM Studio directly',
+                  detail: 'Same Wi-Fi · No PC gateway required',
+                  icon: Icons.wifi_rounded,
+                  onTap: _direct,
+                ),
               for (final connection in connections)
                 _Row(
                   title: connection['name'],
@@ -117,7 +139,9 @@ class _AiSettingsState extends _SettingsState<AiSettings> {
                 onTap: _addConnection,
               ),
               _Row(
-                title: 'Sync connections',
+                title: controller.gatewayError == null
+                    ? 'Sync connections'
+                    : 'Reconnect PC gateway',
                 icon: Icons.refresh_rounded,
                 onTap: () =>
                     run(controller.reload, success: 'Connections synced.'),
@@ -141,8 +165,16 @@ class _AiSettingsState extends _SettingsState<AiSettings> {
             _Section(
               title: 'New chats',
               children: [
+                if (controller.deviceDefault != null)
+                  _Row(
+                    title: 'Use account default on this device',
+                    detail:
+                        'Remove the device override for ${choices.where((m) => m.id == controller.deviceDefault).firstOrNull?.label ?? 'the unavailable model'}',
+                    icon: Icons.devices,
+                    onTap: () => run(() => controller.useOnDevice(null)),
+                  ),
                 _Row(
-                  title: 'Default model or agent',
+                  title: 'Account default model or agent',
                   icon: Icons.layers_outlined,
                   detail: current == null
                       ? 'Choose a default'
@@ -202,7 +234,9 @@ String _connectionInfo(Data connection) {
   return [
     _provider(connection['type']),
     if (place != null && place.isNotEmpty) place,
-    if (connection['managed'] == true) 'Managed',
+    if (connection['managed'] == true) 'Via PC gateway',
+    if (connection['managed'] != true && connection['type'] == 'lmstudio')
+      'Direct',
   ].join(' · ');
 }
 
@@ -222,7 +256,11 @@ class _ConnectionEditor extends StatefulWidget {
 }
 
 class _ConnectionEditorState extends _SettingsState<_ConnectionEditor> {
-  late final _name = TextEditingController(text: widget.connection?['name']);
+  late final _name = TextEditingController(
+    text:
+        widget.connection?['name'] ??
+        (widget.type == 'lmstudio' ? 'LM Studio' : ''),
+  );
   late final _url = TextEditingController(text: widget.connection?['baseUrl']);
   late final _region = TextEditingController(
     text: widget.connection?['region'],
@@ -248,17 +286,10 @@ class _ConnectionEditorState extends _SettingsState<_ConnectionEditor> {
       return _notice(context, 'Enter a connection name.');
     }
     if (_local) {
-      final uri = Uri.tryParse(_url.text.trim());
-      if (uri == null ||
-          !['http', 'https'].contains(uri.scheme) ||
-          uri.host.isEmpty ||
-          uri.userInfo.isNotEmpty ||
-          uri.hasQuery ||
-          uri.hasFragment) {
-        return _notice(
-          context,
-          'Enter an HTTP or HTTPS server address without credentials or query parameters.',
-        );
+      try {
+        Gateway.lmOrigin(_url.text);
+      } on OakError catch (e) {
+        return _notice(context, e.message);
       }
     } else {
       if (_bedrock && _region.text.trim().isEmpty) {
@@ -309,7 +340,7 @@ class _ConnectionEditorState extends _SettingsState<_ConnectionEditor> {
             hint: 'http://192.168.1.10:1234',
             controller: _url,
             keyboard: TextInputType.url,
-            note: 'Use the address shown in LM Studio’s Developer tab. HTTP sends data without encryption. Only use it on a network you trust.',
+            note: 'Join the same network. In LM Studio, turn on Serve on Local Network and enter the displayed IP and port. Use HTTP only on trusted networks because it is unencrypted.',
           ),
         _Field(
           label: _local ? 'API token' : 'API key',
@@ -414,7 +445,7 @@ class _ConnectionModelsState extends _SettingsState<_ConnectionModels> {
                       connection['baseUrl'] != null)
                     connection['baseUrl'],
                   if (connection['managed'] != true) 'Edit connection',
-                  if (connection['managed'] == true) 'Managed connection',
+                  if (connection['managed'] == true) 'Via PC gateway',
                 ].join(' · '),
                 trailing: connection['managed'] == true
                     ? null
@@ -444,6 +475,34 @@ class _ConnectionModelsState extends _SettingsState<_ConnectionModels> {
               ),
             ],
           ),
+          if (connection['type'] == 'lmstudio' && connection['managed'] != true)
+            _Section(
+              title: 'Direct connection',
+              note: enabled == 0
+                  ? 'Load a model in LM Studio and refresh, or enable an available model below.'
+                  : 'New chats on this device can use this connection without the PC gateway. Existing conversations keep their original model.',
+              children: [
+                for (final m in controller.models.where(
+                  (m) => m.connection == widget.id,
+                ))
+                  _Row(
+                    title: controller.deviceDefault == m.id
+                        ? 'Using ${m.label} on this device'
+                        : 'Use ${m.label} on this device',
+                    detail: 'For new chats · Device-only history by default',
+                    icon: controller.deviceDefault == m.id
+                        ? Icons.check_circle_outline
+                        : Icons.chat_bubble_outline,
+                    onTap: () => run(() async {
+                      await controller.useOnDevice(m.id);
+                      if (context.mounted) {
+                        Navigator.of(context).popUntil((r) => r.isFirst);
+                      }
+                    }),
+                  ),
+                if (enabled == 0) const _Help('No enabled models.'),
+              ],
+            ),
           if ((connection['models'] as List).cast<Data>().length > 6 ||
               _query.isNotEmpty)
             _Search(onChanged: (value) => setState(() => _query = value)),
@@ -486,6 +545,8 @@ class _ConnectionModelsState extends _SettingsState<_ConnectionModels> {
       else if (model['crossRegion'] == true)
         'Cross-region',
       if (model['available'] != true) 'Unavailable',
+      if (model['loaded'] == true) 'Loaded',
+      if (model['loaded'] == false) 'May need to load',
     ].join(' · ');
     return _Switch(
       title: model['name'].isEmpty ? model['id'] : model['name'],
@@ -590,7 +651,9 @@ class _Page extends StatelessWidget {
     return PopScope(
       canPop: !busy,
       child: Scaffold(
-        backgroundColor: colors.surfaceContainerLow,
+        backgroundColor: colors.brightness == Brightness.light
+            ? const Color(0xfff2f2f7)
+            : Colors.black,
         body: SafeArea(
           child: Align(
             alignment: Alignment.topCenter,

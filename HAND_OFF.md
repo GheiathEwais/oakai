@@ -4,6 +4,10 @@ Updated 2026-12-21 at 10:23 MST. Open this checkout in VS Code and use [CHECKPOI
 
 ## Resume here
 
+**December 21 afternoon.** The owner withdrew the earlier report of a failed LM Studio send from the installed APK because LM Studio now works. The owner approved two additional short local emulator prompts only. Keep the PC gateway private. Compare the rebuilt mobile screens against 016, 018–021, 182, 420–421 and 424 before claiming visual parity.
+
+**16:35 MST update.** See the dated ledger entries in [CHECKPOINT.md](CHECKPOINT.md). The cleartext policy was ruled out, the emulator reaches the LAN LM Studio host directly, and the mid-screen header bug is fixed. The working tree (0.2.0+2) is not committed. Both approved emulator prompts are still unused. The header fix is verified on the emulator with the disposable test user signed in; see the CHECKPOINT test-accounts section. At 17:12 the new journeys were checked on the emulator with Bedrock; see the CHECKPOINT table. Next: repeat them in Chrome, then commit once the owner approves. The test user's local chats, the QA Bedrock connection and /sdcard/Download/oakai-qa-note.md remain on the emulator.
+
 1. Check the working tree and compare main with [GheiathEwais/oakai](https://github.com/GheiathEwais/oakai). Use the GheiathEwais GitHub identity. Keep the existing Android and web registrations.
 2. Follow [README.md](README.md) for the two builds and [server setup](server/README.md) for private configuration. On a configured machine first check http://localhost:7357. If the server is stopped, run `npm --prefix server start` in the repository root. Rebuild the web release after source edits. Repeat `adb reverse tcp:7357 tcp:7357` when reconnecting an Android development device.
 3. The next hardware gate is a physical Android device. Use it to check memory use, import, model loading, stop, and offline generation. Test interrupted transfers and network loss separately. The desktop emulator establishes functionality only. Keep the offline browser check scoped to an already loaded app and runtime.
