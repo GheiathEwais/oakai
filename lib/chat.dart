@@ -34,6 +34,7 @@ import 'chat_images.dart';
 import 'package:image_picker/image_picker.dart';
 
 import 'ai_settings.dart';
+import 'projects.dart';
 
 typedef C = CupertinoIcons;
 
@@ -1062,6 +1063,27 @@ class _ChatViewState extends State<ChatView>
                   ),
                 ),
                 row(C.book, 'Library', () => search(library: true)),
+                row(Icons.folder_outlined, 'Projects', () async {
+                  drawer(false);
+                  final result = await Navigator.push<Data>(
+                    context,
+                    MaterialPageRoute(builder: (_) => ProjectsPage(user: widget.user)),
+                  );
+                  if (result != null && mounted) {
+                    final action = result['action'] as String?;
+                    final projectId = result['projectId'] as String?;
+                    if (projectId != null) {
+                      await s.setProject(projectId);
+                    }
+                    if (action == 'newChat') {
+                      s.newChat();
+                    } else if (action == 'openChat') {
+                      final chatId = result['chatId'] as String?;
+                      final chat = s.chats.where((c) => c['id'] == chatId).firstOrNull;
+                      if (chat != null) s.open(chat);
+                    }
+                  }
+                }),
                 row(C.square_grid_2x2, 'Models and agents', settings),
                 row(
                   C.arrow_down_circle,

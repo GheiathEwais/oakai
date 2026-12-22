@@ -80,6 +80,8 @@ class Session extends ChangeNotifier {
   List<Data> cloud = [], device = [], agents = [], localChats = [], synced = [];
   List<Data> turns = [];
   String? currentId, selectedId, error, gatewayError, deviceDefault;
+  String? currentProjectId;
+  String? _projectInstructions;
   String get effectiveDefault => deviceDefault ?? defaultId;
   Future<void> useOnDevice(String? id) async {
     if (!_vaultReady) {
@@ -108,7 +110,7 @@ class Session extends ChangeNotifier {
   bool canvasEnabled = true;
   bool voiceEnabled = true;
 
-  /// Combines custom instructions with agent instructions.
+  /// Combines custom instructions with agent and project instructions.
   /// Skipped for temporary chats to match ChatGPT behavior.
   String _fullInstructions(Choice choice) {
     if (temporary) return choice.instructions;
@@ -118,6 +120,9 @@ class Session extends ChangeNotifier {
     }
     if (_responseStyle?.isNotEmpty == true) {
       parts.add('Response style: $_responseStyle');
+    }
+    if (_projectInstructions?.isNotEmpty == true) {
+      parts.add('Project instructions: $_projectInstructions');
     }
     if (choice.instructions.isNotEmpty) {
       parts.add(choice.instructions);
@@ -463,7 +468,28 @@ class Session extends ChangeNotifier {
     currentId = chat['id'];
     selectedId = chat['choice'];
     turns = List<Data>.from(chat['messages']);
+    currentProjectId = chat['projectId'] as String?;
+    if (currentProjectId != null) _loadProjectInstructions(currentProjectId!);
     clear();
+  }
+
+  Future<void> setProject(String? projectId) async {
+    currentProjectId = projectId;
+    if (projectId == null) {
+      _projectInstructions = null;
+    } else {
+      await _loadProjectInstructions(projectId);
+    }
+    update();
+  }
+
+  Future<void> _loadProjectInstructions(String projectId) async {
+    try {
+      final doc = await home.collection('projects').doc(projectId).get();
+      _projectInstructions = doc.data()?['instructions'] as String?;
+    } catch (_) {
+      _projectInstructions = null;
+    }
   }
 
   Future<void> branch(int index) async {
@@ -490,6 +516,7 @@ class Session extends ChangeNotifier {
       'pinned': false, 'archived': false,
       // A new local branch needs its own opt-in, even if its parent was synced.
       'local': model.isLocal || source['local'] == true,
+      if (currentProjectId != null) 'projectId': currentProjectId,
     };
     try {
       await _save(copy);
@@ -714,6 +741,7 @@ class Session extends ChangeNotifier {
       ...?current,
       'choice': selected?.id ?? selectedId,
       'updated': DateTime.now().millisecondsSinceEpoch,
+      if (currentProjectId != null) 'projectId': currentProjectId,
     };
     _cancelled = false;
     sending = true;
@@ -894,6 +922,7 @@ class Session extends ChangeNotifier {
       ...?current,
       'choice': active.id,
       'updated': DateTime.now().millisecondsSinceEpoch,
+      if (currentProjectId != null) 'projectId': currentProjectId,
     };
     currentId = temporary ? null : chat['id'];
     selectedId = active.id;
