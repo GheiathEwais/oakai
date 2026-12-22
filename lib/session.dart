@@ -103,6 +103,25 @@ class Session extends ChangeNotifier {
   bool _vaultReady = false;
   bool temporary = false;
   bool _branching = false;
+  String? _aboutYou, _responseStyle;
+
+  /// Combines custom instructions with agent instructions.
+  /// Skipped for temporary chats to match ChatGPT behavior.
+  String _fullInstructions(Choice choice) {
+    if (temporary) return choice.instructions;
+    final parts = <String>[];
+    if (_aboutYou?.isNotEmpty == true) {
+      parts.add('About the user: $_aboutYou');
+    }
+    if (_responseStyle?.isNotEmpty == true) {
+      parts.add('Response style: $_responseStyle');
+    }
+    if (choice.instructions.isNotEmpty) {
+      parts.add(choice.instructions);
+    }
+    return parts.join('\n\n');
+  }
+
   String get storageKey => 'oakai-${user.uid}';
   List<Data> get connections => [...cloud, ...device];
   List<Data> get chats => [...localChats, ...synced]
@@ -233,6 +252,14 @@ class Session extends ChangeNotifier {
         final prefs = snap.data();
         defaultId = prefs?['default'] ?? '';
         enabled = Data.from(prefs?['enabled'] ?? {});
+        update();
+      }, onError: problem),
+    );
+    subscriptions.add(
+      home.collection('settings').doc('personalization').snapshots().listen((snap) {
+        final prefs = snap.data();
+        _aboutYou = prefs?['aboutYou'] as String?;
+        _responseStyle = prefs?['responseStyle'] as String?;
         update();
       }, onError: problem),
     );
@@ -838,7 +865,7 @@ class Session extends ChangeNotifier {
                           for (final m in context)
                             {'role': m['role'], 'content': m['text']},
                         ],
-                        'instructions': active.instructions,
+                        'instructions': _fullInstructions(active),
                       }),
                     )
                     .length >
@@ -880,7 +907,7 @@ class Session extends ChangeNotifier {
       update();
       if (onDevice) {
         // Local GGUF models don't support thinking - yields plain strings
-        await for (final delta in gguf.generate(file!['id'], context, active.instructions)) {
+        await for (final delta in gguf.generate(file!['id'], context, _fullInstructions(active))) {
           if (_cancelled || _disposed) break;
           reply['text'] += delta;
           update();

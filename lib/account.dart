@@ -505,6 +505,22 @@ class _AccountScreenState extends State<AccountScreen> {
             ],
           ),
           _Group(
+            title: 'Personalization',
+            children: [
+              _Row(
+                icon: Icons.person_outline_rounded,
+                label: 'Custom instructions',
+                onTap: _signingOut
+                    ? null
+                    : () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => _CustomInstructions(user: user),
+                        ),
+                      ),
+              ),
+            ],
+          ),
+          _Group(
             title: 'App',
             children: [
               _picker<ThemeMode>(
@@ -1368,6 +1384,173 @@ class _ArchivedConversation extends StatelessWidget {
           );
         },
       ),
+    );
+  }
+}
+
+class _CustomInstructions extends StatefulWidget {
+  const _CustomInstructions({required this.user});
+  final User user;
+
+  @override
+  State<_CustomInstructions> createState() => _CustomInstructionsState();
+}
+
+class _CustomInstructionsState extends State<_CustomInstructions> {
+  final _aboutYou = TextEditingController();
+  final _responseStyle = TextEditingController();
+  bool _loading = true;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final doc = await FirebaseFirestore.instance
+        .collection('users')
+        .doc(widget.user.uid)
+        .collection('settings')
+        .doc('personalization')
+        .get();
+    if (!mounted) return;
+    final data = doc.data();
+    _aboutYou.text = data?['aboutYou'] ?? '';
+    _responseStyle.text = data?['responseStyle'] ?? '';
+    setState(() => _loading = false);
+  }
+
+  Future<void> _save() async {
+    setState(() => _saving = true);
+    try {
+      await FirebaseFirestore.instance
+          .collection('users')
+          .doc(widget.user.uid)
+          .collection('settings')
+          .doc('personalization')
+          .set({
+        'aboutYou': _aboutYou.text.trim(),
+        'responseStyle': _responseStyle.text.trim(),
+      }, SetOptions(merge: true));
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to save: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _aboutYou.dispose();
+    _responseStyle.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return SettingsSheet(
+      title: 'Custom instructions',
+      plain: true,
+      child: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                SettingsSheet.headerHeight + 16,
+                16,
+                32,
+              ),
+              children: [
+                Text(
+                  'What would you like Oakai to know about you?',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: colors.onSurface,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Share context about yourself that helps the assistant give better answers.',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: colors.onSurface.withValues(alpha: .6),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _aboutYou,
+                  maxLines: 4,
+                  maxLength: 1500,
+                  decoration: InputDecoration(
+                    hintText: 'e.g., I am a software developer working on mobile apps...',
+                    filled: true,
+                    fillColor: colors.surfaceContainerLow,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 24),
+                Text(
+                  'How would you like Oakai to respond?',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: colors.onSurface,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Describe your preferred response style, tone, or format.',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: colors.onSurface.withValues(alpha: .6),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _responseStyle,
+                  maxLines: 4,
+                  maxLength: 1500,
+                  decoration: InputDecoration(
+                    hintText: 'e.g., Be concise and direct. Use code examples when relevant...',
+                    filled: true,
+                    fillColor: colors.surfaceContainerLow,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 24),
+                FilledButton(
+                  onPressed: _saving ? null : _save,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size.fromHeight(48),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  child: _saving
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('Save'),
+                ),
+              ],
+            ),
     );
   }
 }
