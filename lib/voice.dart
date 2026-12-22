@@ -670,8 +670,10 @@ class VoicePage extends StatefulWidget {
 
 class _VoicePageState extends State<VoicePage> {
   final _draft = TextEditingController();
+  final _startTime = DateTime.now();
   Session get session => widget.session;
   VoiceController get voice => widget.voice;
+  int get _turnCount => session.turns.length;
 
   String get _reply {
     final last = session.turns.lastOrNull;
@@ -778,6 +780,12 @@ class _VoicePageState extends State<VoicePage> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (_turnCount > 0)
+                    _SessionStats(
+                      turnCount: _turnCount,
+                      startTime: _startTime,
+                      colors: colors,
+                    ),
                   _VoiceOrb(active: listening || speaking),
                   const SizedBox(height: 24),
                   Semantics(
@@ -883,6 +891,72 @@ class _VoicePageState extends State<VoicePage> {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _SessionStats extends StatelessWidget {
+  const _SessionStats({
+    required this.turnCount,
+    required this.startTime,
+    required this.colors,
+  });
+  final int turnCount;
+  final DateTime startTime;
+  final ColorScheme colors;
+
+  String _formatDuration(Duration d) {
+    final minutes = d.inMinutes;
+    final seconds = d.inSeconds % 60;
+    if (minutes == 0) return '${seconds}s';
+    return '${minutes}m ${seconds}s';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final duration = DateTime.now().difference(startTime);
+    final exchanges = (turnCount / 2).ceil();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 24),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        decoration: BoxDecoration(
+          color: colors.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.chat_outlined,
+              size: 16,
+              color: colors.onSurface.withValues(alpha: .6),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              '$exchanges ${exchanges == 1 ? 'exchange' : 'exchanges'}',
+              style: TextStyle(
+                fontSize: 13,
+                color: colors.onSurface.withValues(alpha: .7),
+              ),
+            ),
+            const SizedBox(width: 16),
+            Icon(
+              Icons.timer_outlined,
+              size: 16,
+              color: colors.onSurface.withValues(alpha: .6),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              _formatDuration(duration),
+              style: TextStyle(
+                fontSize: 13,
+                color: colors.onSurface.withValues(alpha: .7),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
