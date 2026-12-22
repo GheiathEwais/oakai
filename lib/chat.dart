@@ -1150,6 +1150,13 @@ class _ChatViewState extends State<ChatView>
             strong: const TextStyle(fontWeight: FontWeight.w600),
             blockSpacing: 14,
             listIndent: 23,
+            // Bullets and numbers default to a fixed dark colour, which
+            // vanishes in dark mode; match the body text instead.
+            listBullet: TextStyle(
+              fontSize: 17,
+              height: 1.48,
+              color: colors.onSurface,
+            ),
             code: TextStyle(
               fontFamily: 'monospace',
               fontSize: 14,
