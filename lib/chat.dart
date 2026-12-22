@@ -735,8 +735,8 @@ class _ChatViewState extends State<ChatView>
                       (C.paintbrush, 'Create image'),
                       (C.book, 'Library'),
                       (C.square_grid_2x2, 'Models and agents'),
-                      (C.waveform, 'Voice chat'),
-                      (Icons.graphic_eq_rounded, 'Live voice'),
+                      if (s.voiceEnabled) (C.waveform, 'Voice chat'),
+                      if (s.voiceEnabled) (Icons.graphic_eq_rounded, 'Live voice'),
                     ])
                       ListTile(
                         leading: CircleAvatar(
@@ -1068,10 +1068,11 @@ class _ChatViewState extends State<ChatView>
                   'Local models',
                   () => navigate(ModelLibrary(session: s)),
                 ),
-                row(C.waveform, 'Voice', () {
-                  drawer(false);
-                  useVoice();
-                }),
+                if (s.voiceEnabled)
+                  row(C.waveform, 'Voice', () {
+                    drawer(false);
+                    useVoice();
+                  }),
                 if (pinned.isNotEmpty) ...[
                   headline('Pinned'),
                   ...pinned.map(chat),
@@ -1491,7 +1492,8 @@ class _ChatViewState extends State<ChatView>
           inlineSyntaxes: [findMarkSyntax],
           builders: {
             'findmark': FindMarkBuilder(colors.brightness),
-            'pre': CodeBlockBuilder(colors: colors, notice: notice),
+            if (s.canvasEnabled)
+              'pre': CodeBlockBuilder(colors: colors, notice: notice),
           },
           // Models put one item per line without Markdown hard breaks; keep
           // those lines apart as ChatGPT does instead of joining them.
@@ -1555,7 +1557,7 @@ class _ChatViewState extends State<ChatView>
                   },
                   size: 34,
                 ),
-                if (!voice.speaking)
+                if (!voice.speaking && s.voiceEnabled)
                   chatButton(
                     'Read aloud',
                     Icon(C.speaker_2, color: muted, size: 18),
@@ -1836,27 +1838,34 @@ class _ChatViewState extends State<ChatView>
                                   child: field,
                                 ),
                               ),
-                            chatButton(
-                              voice.listening ? 'Stop dictation' : 'Dictate',
-                              Icon(
-                                C.mic,
-                                size: 24,
-                                color: voice.listening
-                                    ? accent
-                                    : colors.onSurface,
+                            if (s.voiceEnabled)
+                              chatButton(
+                                voice.listening ? 'Stop dictation' : 'Dictate',
+                                Icon(
+                                  C.mic,
+                                  size: 24,
+                                  color: voice.listening
+                                      ? accent
+                                      : colors.onSurface,
+                                ),
+                                s.sending ? null : () => useVoice(dictate: true),
                               ),
-                              s.sending ? null : () => useVoice(dictate: true),
-                            ),
                             const SizedBox(width: 6),
                             Material(
-                              color: s.sending ? colors.onSurface : accent,
+                              color: s.sending || !sendable && !s.voiceEnabled
+                                  ? colors.onSurface.withValues(alpha: .3)
+                                  : s.sending
+                                      ? colors.onSurface
+                                      : accent,
                               shape: const CircleBorder(),
                               child: chatButton(
                                 s.sending
                                     ? 'Stop'
                                     : sendable
-                                    ? 'Send'
-                                    : 'Voice chat',
+                                        ? 'Send'
+                                        : s.voiceEnabled
+                                            ? 'Voice chat'
+                                            : 'Send',
                                 s.sending
                                     ? Icon(
                                         C.stop_fill,
@@ -1864,21 +1873,29 @@ class _ChatViewState extends State<ChatView>
                                         size: 16,
                                       )
                                     : sendable
-                                    ? const Icon(
-                                        Icons.arrow_upward_rounded,
-                                        size: 22,
-                                        color: Colors.white,
-                                      )
-                                    : const ChatGlyph(
-                                        'wave',
-                                        size: 20,
-                                        color: Colors.white,
-                                      ),
+                                        ? const Icon(
+                                            Icons.arrow_upward_rounded,
+                                            size: 22,
+                                            color: Colors.white,
+                                          )
+                                        : s.voiceEnabled
+                                            ? const ChatGlyph(
+                                                'wave',
+                                                size: 20,
+                                                color: Colors.white,
+                                              )
+                                            : Icon(
+                                                Icons.arrow_upward_rounded,
+                                                size: 22,
+                                                color: Colors.white.withValues(alpha: .5),
+                                              ),
                                 s.sending
                                     ? s.stop
                                     : sendable
-                                    ? submit
-                                    : () => useVoice(),
+                                        ? submit
+                                        : s.voiceEnabled
+                                            ? () => useVoice()
+                                            : null,
                                 size: 33,
                               ),
                             ),
@@ -2112,7 +2129,7 @@ class _ChatViewState extends State<ChatView>
               s.choices.isEmpty ? 'Connect a provider' : 'Choose a model',
               picker,
             )
-          else
+          else if (s.voiceEnabled)
             suggestion(C.waveform, 'Start a voice chat', () => useVoice()),
           suggestion(C.doc_text, 'Add a document', addFile),
           suggestion(C.pencil, 'Write or edit', () {
@@ -2290,11 +2307,12 @@ class _ChatViewState extends State<ChatView>
                           alignment: WrapAlignment.center,
                           spacing: 10,
                           children: [
-                            ActionChip(
-                              avatar: const Icon(C.waveform, size: 18),
-                              label: const Text('Voice chat'),
-                              onPressed: () => useVoice(),
-                            ),
+                            if (s.voiceEnabled)
+                              ActionChip(
+                                avatar: const Icon(C.waveform, size: 18),
+                                label: const Text('Voice chat'),
+                                onPressed: () => useVoice(),
+                              ),
                             ActionChip(
                               avatar: const Icon(C.paperclip, size: 18),
                               label: const Text('Add a document'),

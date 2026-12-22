@@ -104,6 +104,9 @@ class Session extends ChangeNotifier {
   bool temporary = false;
   bool _branching = false;
   String? _aboutYou, _responseStyle;
+  bool searchEnabled = true;
+  bool canvasEnabled = true;
+  bool voiceEnabled = true;
 
   /// Combines custom instructions with agent instructions.
   /// Skipped for temporary chats to match ChatGPT behavior.
@@ -260,6 +263,9 @@ class Session extends ChangeNotifier {
         final prefs = snap.data();
         _aboutYou = prefs?['aboutYou'] as String?;
         _responseStyle = prefs?['responseStyle'] as String?;
+        searchEnabled = prefs?['searchEnabled'] ?? true;
+        canvasEnabled = prefs?['canvasEnabled'] ?? true;
+        voiceEnabled = prefs?['voiceEnabled'] ?? true;
         update();
       }, onError: problem),
     );

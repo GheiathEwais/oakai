@@ -1430,6 +1430,9 @@ class _CustomInstructionsState extends State<_CustomInstructions> {
   final _responseStyle = TextEditingController();
   bool _loading = true;
   bool _saving = false;
+  bool _searchEnabled = true;
+  bool _canvasEnabled = true;
+  bool _voiceEnabled = true;
 
   @override
   void initState() {
@@ -1448,6 +1451,9 @@ class _CustomInstructionsState extends State<_CustomInstructions> {
     final data = doc.data();
     _aboutYou.text = data?['aboutYou'] ?? '';
     _responseStyle.text = data?['responseStyle'] ?? '';
+    _searchEnabled = data?['searchEnabled'] ?? true;
+    _canvasEnabled = data?['canvasEnabled'] ?? true;
+    _voiceEnabled = data?['voiceEnabled'] ?? true;
     setState(() => _loading = false);
   }
 
@@ -1462,6 +1468,9 @@ class _CustomInstructionsState extends State<_CustomInstructions> {
           .set({
         'aboutYou': _aboutYou.text.trim(),
         'responseStyle': _responseStyle.text.trim(),
+        'searchEnabled': _searchEnabled,
+        'canvasEnabled': _canvasEnabled,
+        'voiceEnabled': _voiceEnabled,
       }, SetOptions(merge: true));
       if (mounted) Navigator.pop(context);
     } catch (e) {
@@ -1561,6 +1570,45 @@ class _CustomInstructionsState extends State<_CustomInstructions> {
                     ),
                   ),
                 ),
+                const SizedBox(height: 32),
+                Text(
+                  'Feature toggles',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: colors.onSurface,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Enable or disable specific features.',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: colors.onSurface.withValues(alpha: .6),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                _FeatureToggle(
+                  icon: Icons.search_rounded,
+                  title: 'Search the web',
+                  subtitle: 'Allow searching online for answers',
+                  value: _searchEnabled,
+                  onChanged: (v) => setState(() => _searchEnabled = v),
+                ),
+                _FeatureToggle(
+                  icon: Icons.code_rounded,
+                  title: 'Canvas',
+                  subtitle: 'Show code blocks with copy and download',
+                  value: _canvasEnabled,
+                  onChanged: (v) => setState(() => _canvasEnabled = v),
+                ),
+                _FeatureToggle(
+                  icon: Icons.mic_rounded,
+                  title: 'Voice',
+                  subtitle: 'Enable voice input and playback',
+                  value: _voiceEnabled,
+                  onChanged: (v) => setState(() => _voiceEnabled = v),
+                ),
                 const SizedBox(height: 24),
                 FilledButton(
                   onPressed: _saving ? null : _save,
@@ -1580,6 +1628,54 @@ class _CustomInstructionsState extends State<_CustomInstructions> {
                 ),
               ],
             ),
+    );
+  }
+}
+
+class _FeatureToggle extends StatelessWidget {
+  const _FeatureToggle({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.value,
+    required this.onChanged,
+  });
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          Icon(icon, size: 22, color: colors.onSurfaceVariant),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: const TextStyle(fontSize: 15)),
+                Text(
+                  subtitle,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colors.onSurface.withValues(alpha: .55),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Switch.adaptive(
+            value: value,
+            onChanged: onChanged,
+          ),
+        ],
+      ),
     );
   }
 }
