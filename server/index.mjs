@@ -10,6 +10,7 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { env, check, lm, aws, listLocal, streamLocal, openSecret, seal, reserveTest } from './local.mjs';
 import { listBedrock, streamBedrock } from './bedrock.mjs';
 import { cloudDefaults, listCloud, streamCloud } from './cloud.mjs';
+import { MAX_BODY_BYTES, MAX_IMAGES_PER_CHAT, parseImages } from './images.mjs';
 
 const account=JSON.parse(readFileSync(env.GOOGLE_APPLICATION_CREDENTIALS,'utf8'));
 check(account.project_id===env.FIREBASE_PROJECT_ID,'WRONG_PROJECT');
@@ -61,10 +62,10 @@ async function describe(config,signal) {
   if(config.managed)ownerCache.set(config.id,result);
   return result;
 }
-async function readBody(req) {
+async function readBody(req,limit=320000) {
   check(req.headers['content-type']?.startsWith('application/json'));
   const chunks=[];let size=0;
-  for await(const chunk of req){size+=chunk.length;check(size<=320000,'TOO_LARGE');chunks.push(chunk)}
+  for await(const chunk of req){size+=chunk.length;check(size<=limit,'TOO_LARGE');chunks.push(chunk)}
   const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));
   check(data && typeof data==='object' && !Array.isArray(data));return data;
 }
@@ -77,10 +78,15 @@ async function chat(uid,body,signal,res) {
     const c=await lookup(uid,connectionId);
     check(typeof model==='string'&&model.length>0 && model.length<=256 && typeof instructions==='string'&&instructions.length<=34000);
     check(Array.isArray(messages)&&messages.length>=1&&messages.length<=80&&messages.at(-1)?.role==='user');
+    let imageCount=0;
     const items=messages.map(m=>{
       check(['user','assistant'].includes(m.role)&&typeof m.content==='string'&&m.content.trim().length>0);
-      return {role:m.role,content:m.content};
+      check(m.role==='user'||m.images==null);
+      const images=parseImages(m.images);
+      imageCount+=images.length;
+      return images.length?{role:m.role,content:m.content,images}:{role:m.role,content:m.content};
     });
+    check(imageCount<=MAX_IMAGES_PER_CHAT,'BAD_IMAGE');
     const metadata = c.managed ? ownerCache.get(c.id) || await describe(c,signal) : c;
     check(metadata.models.some(m=>m.id===model&&m.available),'MODEL_MISSING');
     const input={messages:items,instructions,model,signal,maxTokens:1024};
@@ -89,11 +95,18 @@ async function chat(uid,body,signal,res) {
     res.writeHead(200,{'Content-Type':'application/x-ndjson','Cache-Control':'no-store','X-Accel-Buffering':'no'});
     res.flushHeaders();
     let count=0;
-    for await (const delta of stream) {
-      if(signal.aborted)return;
-      if(!delta)continue;
-      count+=delta.length;
-      if(!res.write(JSON.stringify({delta})+'\n'))await once(res,'drain',{signal});
+    try {
+      for await (const delta of stream) {
+        if(signal.aborted)return;
+        if(!delta)continue;
+        count+=delta.length;
+        if(!res.write(JSON.stringify({delta})+'\n'))await once(res,'drain',{signal});
+      }
+    } catch(e) {
+      // Providers reject image input for text-only models with a generic
+      // bad-request; name the actual remedy instead.
+      if(imageCount>0&&count===0&&['BAD_REQUEST','BEDROCK_INPUT'].includes(e.code))check(false,'NO_VISION');
+      throw e;
     }
     check(count>0,'NO_TEXT');
     res.end('{"done":true}\n');
@@ -114,7 +127,7 @@ async function api(req,res,path,signal) {
     return reply(res,200,{connections:[...local,...snap.docs.map(d=>clean(d.data()))]});
   }
   check(req.method==='POST','NOT_FOUND');
-  const data=await readBody(req);
+  const data=await readBody(req,path==='/api/chat'?MAX_BODY_BYTES:320000);
   if(path==='/api/chat')return chat(uid,data,signal,res);
   if(path==='/api/refresh') {
     const config=await lookup(uid,data.id);

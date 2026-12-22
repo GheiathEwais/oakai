@@ -8,6 +8,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'package:crypto/crypto.dart' as crypto;
 
+import 'chat_images.dart';
 import 'connections.dart';
 import 'gguf.dart';
 export 'connections.dart';
@@ -19,6 +20,18 @@ class Session extends ChangeNotifier {
   final User user;
   final Gateway gateway;
   late final gguf = GgufStore(user.uid);
+  late final images = ChatImages(user.uid);
+
+  static Iterable<String> _imageIds(Iterable<Data> chats) sync* {
+    for (final c in chats) {
+      for (final m in c['messages'] as List? ?? const []) {
+        for (final img in m['images'] as List? ?? const []) {
+          if (img['id'] is String) yield img['id'] as String;
+        }
+      }
+    }
+  }
+
   List<Data> installed = [];
   String? libraryError;
 
@@ -468,6 +481,12 @@ class Session extends ChangeNotifier {
         } else {
           await home.collection('chats').doc(chat['id']).delete();
         }
+        // Branches share pictures, so only remove ones no other chat uses.
+        final kept = _imageIds(chats.where((x) => x['id'] != chat['id']))
+            .toSet();
+        for (final id in _imageIds([chat]).toSet().difference(kept)) {
+          await images.delete(id);
+        }
       }
       update();
     } catch (e) {
@@ -504,21 +523,52 @@ class Session extends ChangeNotifier {
       turns[pos]['text'],
       retryFrom: pos,
       files: List<Data>.from(turns[pos]['files'] ?? []),
+      pictures: List<Data>.from(turns[pos]['images'] ?? []),
     );
+  }
+
+  bool _preparing = false;
+
+  /// Adds base64 pictures to [context] (parallel to [turns]) and returns the
+  /// total picture bytes. At most 16 pictures, newest first.
+  Future<int> _attachPictures(List<Data> turns, List<Data> context) async {
+    var budget = 16, bytes = 0;
+    for (var i = turns.length - 1; i >= 0 && budget > 0; i--) {
+      final found = <Data>[];
+      for (final p in turns[i]['images'] as List? ?? const []) {
+        if (budget == 0) break;
+        final data = await images.get(p['id'] as String);
+        if (data == null) continue;
+        budget--;
+        bytes += data.length;
+        found.add({'mime': p['mime'], 'data': base64Encode(data)});
+      }
+      if (found.isNotEmpty) context[i]['images'] = found;
+    }
+    return bytes;
   }
 
   Future<void> send(
     String text, {
     int? retryFrom,
     List<Data> files = const [],
+    List<Data> pictures = const [],
   }) async {
     final active = selected;
     text = text.trim();
-    if (text.isEmpty || sending || active == null) return;
+    if (text.isEmpty || sending || _preparing || active == null) return;
     final previous = turns;
     final next = <Data>[
       ...turns.take(retryFrom ?? turns.length),
-      {'role': 'user', 'text': text, if (files.isNotEmpty) 'files': files},
+      {
+        'role': 'user',
+        'text': text,
+        if (files.isNotEmpty) 'files': files,
+        if (pictures.isNotEmpty)
+          'images': [
+            for (final p in pictures) {'id': p['id'], 'mime': p['mime']},
+          ],
+      },
     ];
     final local = device.where((c) => c['id'] == active.connection).firstOrNull;
     final onDevice = active.connection == 'gguf';
@@ -538,10 +588,35 @@ class Session extends ChangeNotifier {
       problem(const OakError('Reconnect this device to the original model.'));
       return;
     }
+    if (onDevice && pictures.isNotEmpty) {
+      problem(
+        const OakError(
+          'On-device models can’t read images. Choose a cloud or LM Studio model with vision.',
+        ),
+      );
+      return;
+    }
     final context = [
       for (final m in next)
         <String, dynamic>{'role': m['role'], 'text': messageWithFiles(m)},
     ];
+    // Attach picture bytes newest first up to the gateway limit; older ones
+    // and pictures attached on another device are omitted from the request.
+    var bytes = 0;
+    if (!onDevice) {
+      // Reading pictures awaits; block a second send until this one starts.
+      _preparing = true;
+      try {
+        bytes = await _attachPictures(next, context);
+      } finally {
+        _preparing = false;
+      }
+    }
+    if (bytes > 9000000) {
+      error = 'These pictures are too large together. Start a new chat.';
+      update();
+      return;
+    }
     if (next.length > 79 ||
         utf8.encode(text).length > 48000 ||
         (!onDevice &&
@@ -551,6 +626,7 @@ class Session extends ChangeNotifier {
                       jsonEncode({
                         'connectionId': active.connection,
                         'model': active.model,
+                        // Text only: pictures have their own limits above.
                         'messages': [
                           for (final m in context)
                             {'role': m['role'], 'content': m['text']},

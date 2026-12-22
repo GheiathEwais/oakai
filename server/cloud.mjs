@@ -1,5 +1,6 @@
 import { check, env } from './local.mjs';
 import { parseCloudStream } from './cloud-stream.mjs';
+import { anthropicTurn, geminiTurn, openaiResponsesTurn } from './images.mjs';
 
 const services={
   openai:{name:'OpenAI',base:'https://api.openai.com/v1'},
@@ -44,13 +45,13 @@ export async function* streamCloud(c,{model,messages,instructions,maxTokens,sign
   let body,path;
   if(c.type==='openai') {
     path='/responses';
-    body={model,input:messages,stream:true,store:false,max_output_tokens:maxTokens,...(instructions?{instructions}:{})};
+    body={model,input:messages.map(openaiResponsesTurn),stream:true,store:false,max_output_tokens:maxTokens,...(instructions?{instructions}:{})};
   }else if(c.type==='anthropic'){
     path='/messages';
-    body={model,messages,stream:true,max_tokens:maxTokens,...(instructions?{system:instructions}:{})};
+    body={model,messages:messages.map(anthropicTurn),stream:true,max_tokens:maxTokens,...(instructions?{system:instructions}:{})};
   }else{
     path='/models/'+encodeURIComponent(model)+':streamGenerateContent?alt=sse';
-    body={contents:messages.map(m=>({role:m.role==='user'?'user':'model',parts:[{text:m.content}]})),
+    body={contents:messages.map(geminiTurn),
       generationConfig:{maxOutputTokens:maxTokens},...(instructions?{systemInstruction:{parts:[{text:instructions}]}}:{})};
   }
   const res=await request(c,path,signal,body);

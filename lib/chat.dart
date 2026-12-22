@@ -22,6 +22,10 @@ import 'model_library.dart';
 import 'history_search.dart';
 import 'document.dart';
 import 'find_in_chat.dart';
+import 'chat_images.dart';
+
+import 'package:image_picker/image_picker.dart';
+
 import 'ai_settings.dart';
 
 typedef C = CupertinoIcons;
@@ -40,6 +44,11 @@ class _ChatViewState extends State<ChatView>
   final input = TextEditingController();
   final focus = FocusNode(), scroll = ScrollController();
   final files = <Data>[];
+  // Photos waiting in the composer: {'id', 'mime', 'bytes'} (053–061).
+  final pictures = <Data>[];
+  final _pictureLoads = <String, Future<Uint8List?>>{};
+  Future<Uint8List?> picture(String id) =>
+      _pictureLoads.putIfAbsent(id, () => s.images.get(id));
   late final voice = VoiceController(onError: notice);
   late final slide = AnimationController(
     vsync: this,
@@ -211,6 +220,7 @@ class _ChatViewState extends State<ChatView>
     drawer(false);
     input.clear();
     files.clear();
+    pictures.clear();
     s.newChat();
   }
 
@@ -219,6 +229,7 @@ class _ChatViewState extends State<ChatView>
     drawer(false);
     input.clear();
     files.clear();
+    pictures.clear();
     s.open(chat);
     toEnd();
   }
@@ -242,16 +253,18 @@ class _ChatViewState extends State<ChatView>
     }
     unawaited(voice.stop());
     final pending = List<Data>.of(files);
+    final photos = List<Data>.of(pictures);
     final text = input.text;
     if (utf8.encode(text.trim()).length > 48000 || s.turns.length >= 79) {
       notice('Start a new conversation or send a shorter message.');
       return;
     }
     files.clear();
+    pictures.clear();
     input.clear();
     focus.unfocus();
     unawaited(
-      s.send(text, files: pending).then((_) {
+      s.send(text, files: pending, pictures: photos).then((_) {
         if (mounted &&
             s.turns.isEmpty &&
             s.error != null &&
@@ -259,6 +272,7 @@ class _ChatViewState extends State<ChatView>
           setState(() {
             input.text = text;
             files.addAll(pending);
+            pictures.addAll(photos);
           });
         }
       }),
@@ -317,6 +331,143 @@ class _ChatViewState extends State<ChatView>
     } catch (_) {
       notice('Sharing unavailable. Use Copy instead.');
     }
+  }
+
+  Future<void> addPhotos({bool camera = false}) async {
+    final room = 4 - pictures.length;
+    if (room <= 0) {
+      notice('Attach up to four photos per message.');
+      return;
+    }
+    final picker = ImagePicker();
+    try {
+      // Downscale on the device: every provider caps image size, and smaller
+      // uploads keep requests and the local store light.
+      final chosen = camera
+          ? [
+              ?await picker.pickImage(
+                source: ImageSource.camera,
+                maxWidth: 1568,
+                maxHeight: 1568,
+                imageQuality: 85,
+              ),
+            ]
+          : await picker.pickMultiImage(
+              maxWidth: 1568,
+              maxHeight: 1568,
+              imageQuality: 85,
+              limit: room > 1 ? room : null,
+            );
+      var skipped = 0;
+      for (final file in chosen.take(room)) {
+        final bytes = await file.readAsBytes();
+        final mime = imageMime(bytes);
+        if (mime == null || bytes.length > 3000000) {
+          skipped++;
+          continue;
+        }
+        final id = await s.images.put(bytes);
+        if (!mounted) return;
+        if (pictures.any((p) => p['id'] == id)) continue;
+        setState(() => pictures.add({'id': id, 'mime': mime, 'bytes': bytes}));
+      }
+      if (skipped > 0) notice('Use JPEG, PNG, WebP or GIF photos.');
+      if (chosen.length > room) notice('Attach up to four photos per message.');
+      if (pictures.isNotEmpty) focus.requestFocus();
+    } on PlatformException catch (e) {
+      notice(
+        e.code.contains('denied') || e.code.contains('access')
+            ? (camera
+                  ? 'Camera access is off for Oakai. Allow it in Settings › Apps › Oakai › Permissions.'
+                  : 'Photo access is off for Oakai. Allow it in Settings › Apps › Oakai › Permissions.')
+            : (camera
+                  ? 'Couldn’t open the camera on this device.'
+                  : 'Couldn’t open your photos.'),
+      );
+    } catch (_) {
+      notice('Couldn’t attach that photo.');
+    }
+  }
+
+  void viewPicture(String id, Uint8List bytes) => Navigator.of(context).push(
+    PageRouteBuilder<void>(
+      opaque: false,
+      barrierColor: Colors.black,
+      pageBuilder: (ctx, _, _) => _PictureViewer(id: id, bytes: bytes),
+      transitionsBuilder: (_, a, _, child) =>
+          FadeTransition(opacity: a, child: child),
+    ),
+  );
+
+  Widget pictureTile(
+    String id,
+    Uint8List? bytes, {
+    double size = 120,
+    VoidCallback? onRemove,
+  }) {
+    final tile = ClipRRect(
+      borderRadius: BorderRadius.circular(20),
+      child: SizedBox.square(
+        dimension: size,
+        child: bytes == null
+            ? ColoredBox(
+                color: colors.surfaceContainerHighest,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(C.photo, color: muted),
+                    const SizedBox(height: 6),
+                    Text(
+                      'On another device',
+                      style: TextStyle(color: muted, fontSize: 12),
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
+              )
+            : Hero(
+                tag: 'picture-$id',
+                child: Image.memory(
+                  bytes,
+                  fit: BoxFit.cover,
+                  cacheWidth: (size * 3).round(),
+                  gaplessPlayback: true,
+                ),
+              ),
+      ),
+    );
+    return Semantics(
+      image: true,
+      label: bytes == null ? 'Photo not on this device' : 'Photo',
+      child: Stack(
+        children: [
+          GestureDetector(
+            onTap: bytes == null ? null : () => viewPicture(id, bytes),
+            child: tile,
+          ),
+          if (onRemove != null)
+            Positioned(
+              top: 6,
+              right: 6,
+              child: Material(
+                color: Colors.black.withValues(alpha: .72),
+                shape: const CircleBorder(),
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: onRemove,
+                  child: Tooltip(
+                    message: 'Remove photo',
+                    child: const SizedBox.square(
+                      dimension: 30,
+                      child: Icon(C.xmark, color: Colors.white, size: 14),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
   }
 
   Future<void> addFile() async {
@@ -379,13 +530,19 @@ class _ChatViewState extends State<ChatView>
                   shrinkWrap: true,
                   children: [
                     for (final (icon, label) in [
+                      (C.camera, 'Camera'),
+                      (C.photo, 'Photos'),
                       (C.paperclip, 'Files'),
                       (C.book, 'Library'),
                       (C.square_grid_2x2, 'Models and agents'),
                       (C.waveform, 'Voice chat'),
                     ])
                       ListTile(
-                        leading: Icon(icon, color: colors.onSurface),
+                        leading: CircleAvatar(
+                          radius: 22,
+                          backgroundColor: colors.surfaceContainerHighest,
+                          child: Icon(icon, color: colors.onSurface, size: 21),
+                        ),
                         title: Text(label),
                         subtitle: label == 'Files'
                             ? const Text('Text or Markdown')
@@ -402,6 +559,10 @@ class _ChatViewState extends State<ChatView>
     );
     if (!mounted) return;
     switch (choice) {
+      case 'Camera':
+        await addPhotos(camera: true);
+      case 'Photos':
+        await addPhotos();
       case 'Files':
         await addFile();
       case 'Library':
@@ -440,7 +601,7 @@ class _ChatViewState extends State<ChatView>
               )
             : Text(
                 sync
-                    ? 'Upload ${(c['messages'] as List).length} messages and ${(c['messages'] as List).expand((m) => m['files'] as List? ?? []).length} attached documents, including their text, to your Firebase account. New messages in this chat will sync. Your model stays local.'
+                    ? 'Upload ${(c['messages'] as List).length} messages and ${(c['messages'] as List).expand((m) => m['files'] as List? ?? []).length} attached documents, including their text, to your Firebase account. New messages in this chat will sync. Your model stays local.${(c['messages'] as List).any((m) => (m['images'] as List?)?.isNotEmpty == true) ? ' Photos stay on this device and show as unavailable elsewhere.' : ''}'
                     : 'This permanently removes the conversation from your history.',
               ),
         actions: [
@@ -886,6 +1047,35 @@ class _ChatViewState extends State<ChatView>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
+              if ((m['images'] as List?)?.isNotEmpty == true)
+                Padding(
+                  padding: const EdgeInsets.only(top: 5),
+                  child: Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final img in m['images'] as List)
+                        FutureBuilder<Uint8List?>(
+                          future: picture(img['id']),
+                          builder: (_, snap) =>
+                              snap.connectionState == ConnectionState.done
+                              ? pictureTile(
+                                  img['id'],
+                                  snap.data,
+                                  size: (m['images'] as List).length == 1
+                                      ? 200
+                                      : 120,
+                                )
+                              : SizedBox.square(
+                                  dimension: (m['images'] as List).length == 1
+                                      ? 200
+                                      : 120,
+                                ),
+                        ),
+                    ],
+                  ),
+                ),
               for (final file in m['files'] as List? ?? [])
                 ActionChip(
                   avatar: const Icon(C.doc_text, size: 17),
@@ -1087,7 +1277,8 @@ class _ChatViewState extends State<ChatView>
     return ValueListenableBuilder(
       valueListenable: input,
       builder: (context, value, _) {
-        final expanded = value.text.isNotEmpty || files.isNotEmpty;
+        final expanded =
+            value.text.isNotEmpty || files.isNotEmpty || pictures.isNotEmpty;
         final sendable = value.text.trim().isNotEmpty;
         final compact =
             MediaQuery.sizeOf(context).height -
@@ -1191,6 +1382,26 @@ class _ChatViewState extends State<ChatView>
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      if (pictures.isNotEmpty)
+                        SizedBox(
+                          height: 136,
+                          child: ListView(
+                            scrollDirection: Axis.horizontal,
+                            padding: const EdgeInsets.fromLTRB(14, 14, 10, 2),
+                            children: [
+                              for (final p in pictures)
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: pictureTile(
+                                    p['id'],
+                                    p['bytes'],
+                                    onRemove: () =>
+                                        setState(() => pictures.remove(p)),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
                       if (files.isNotEmpty)
                         SizedBox(
                           height: 52,
@@ -1529,7 +1740,8 @@ class _ChatViewState extends State<ChatView>
         MediaQuery.viewInsetsOf(context).bottom > 0 ||
         focus.hasFocus ||
         input.text.isNotEmpty ||
-        files.isNotEmpty;
+        files.isNotEmpty ||
+        pictures.isNotEmpty;
     return Material(
       color: colors.surface,
       child: SafeArea(
@@ -1836,6 +2048,46 @@ class _ChatViewState extends State<ChatView>
                 },
               ),
       ),
+    ),
+  );
+}
+
+/// Full-screen photo with pinch zoom (reference 065).
+class _PictureViewer extends StatelessWidget {
+  const _PictureViewer({required this.id, required this.bytes});
+  final String id;
+  final Uint8List bytes;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: Colors.black,
+    body: Stack(
+      children: [
+        Positioned.fill(
+          child: InteractiveViewer(
+            maxScale: 5,
+            child: Center(
+              child: Hero(
+                tag: 'picture-$id',
+                child: Image.memory(bytes, fit: BoxFit.contain),
+              ),
+            ),
+          ),
+        ),
+        SafeArea(
+          child: Align(
+            alignment: Alignment.topRight,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: IconButton.filledTonal(
+                tooltip: 'Close photo',
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(C.xmark),
+              ),
+            ),
+          ),
+        ),
+      ],
     ),
   );
 }

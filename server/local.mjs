@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { chatCompletionsTurn } from './images.mjs';
 
 export const configDir = join(homedir(),'.config','oakai');
 export const env = parseEnv(readFileSync(join(configDir,'.env'),'utf8'));
@@ -31,8 +32,12 @@ export function reserveTest(config, input) {
   const file = join(configDir, 'bedrock-reservations.json');
   const previous = existsSync(file) ? JSON.parse(readFileSync(file,'utf8')) : {microUSD:0,calls:0};
   const limit = Math.min(1000000,Math.floor(Number(env.OAKAI_TEST_MAX_SPEND)*1000000));
-  const bytes = Buffer.byteLength(JSON.stringify([input.instructions,input.messages]));
-  const amount = 2*(bytes+1024+64*input.messages.length) + 10*input.maxTokens;
+  const text = input.messages.map(m=>({role:m.role,content:m.content}));
+  const images = input.messages.reduce((n,m)=>n+(m.images?.length??0),0);
+  const bytes = Buffer.byteLength(JSON.stringify([input.instructions,text]));
+  // A downscaled image is at most ~1,600 input tokens; reserve 13,000 micro-USD
+  // each so image turns stay conservative without counting base64 as text.
+  const amount = 2*(bytes+1024+64*input.messages.length) + 10*input.maxTokens + 13000*images;
   check(Number.isSafeInteger(previous.microUSD) && previous.microUSD>=0 &&
     Number.isSafeInteger(amount) && amount>0 && amount+previous.microUSD<=limit, 'TEST_BUDGET');
   writeFileSync(file+'.new',JSON.stringify({microUSD:previous.microUSD+amount,calls:previous.calls+1}));
@@ -76,7 +81,8 @@ async function request(config, path, signal, body) {
   const response = await fetch(url,{method:body?'POST':'GET',signal,redirect:'error',
     headers:{Authorization:'Bearer '+config.token,'Content-Type':'application/json'},
     body:body?JSON.stringify(body):undefined});
-  check(response.ok,response.status===401||response.status===403?'LM_ACCESS':'LM_UNAVAILABLE');
+  check(response.ok,response.status===401||response.status===403?'LM_ACCESS'
+    :response.status===400||response.status===422?'BAD_REQUEST':'LM_UNAVAILABLE');
   return response;
 }
 export async function listLocal(config,signal) {
@@ -86,7 +92,8 @@ export async function listLocal(config,signal) {
     streaming:true,available:true,crossRegion:false}])).values()];
 }
 export async function* streamLocal(config,{model,messages,instructions,maxTokens,signal}) {
-  const list=instructions?[{role:'system',content:instructions},...messages]:messages;
+  const turns=messages.map(chatCompletionsTurn);
+  const list=instructions?[{role:'system',content:instructions},...turns]:turns;
   const res=await request(config,'/v1/chat/completions',signal,{model,messages:list,stream:true,max_tokens:maxTokens});
   let pending='';
   for await(const chunk of res.body.pipeThrough(new TextDecoderStream())) {

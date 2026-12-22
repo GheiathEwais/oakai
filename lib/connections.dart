@@ -38,6 +38,8 @@ Never fail(Object? code) => throw OakError(switch (code) {
   'ACCESS' => 'Check the key and its permissions in Settings.',
   'LM_ACCESS' => 'LM Studio rejected the token. Check the API token and its model permissions.',
   'AUTH' => 'Sign in again to reconnect.',
+  'NO_VISION' => 'This model can’t read images. Choose a model with vision, or remove the photo.',
+  'BAD_IMAGE' => 'Use up to four JPEG, PNG, WebP or GIF photos per message.',
   'BEDROCK_CROSS_REGION' => 'This profile requires cross-region permission.',
   'BEDROCK_CONFIG' => 'Check your Bedrock region and API key.',
   'NO_MODELS' ||
@@ -321,8 +323,13 @@ class Gateway {
       final messages = [
         for (final m in turns)
           if ((m['text'] as String).trim().isNotEmpty)
-            {'role': m['role'], 'content': m['text']},
+            {
+              'role': m['role'],
+              'content': m['text'],
+              if (m['images'] != null) 'images': m['images'],
+            },
       ];
+      final pictures = messages.any((m) => m['images'] != null);
       final instructions = choice.instructions;
       late final http.Request req;
       if (local != null) {
@@ -335,7 +342,23 @@ class Gateway {
             'messages': [
               if (instructions.isNotEmpty)
                 {'role': 'system', 'content': instructions},
-              ...messages,
+              // OpenAI-compatible content parts for pictures.
+              for (final m in messages)
+                m['images'] == null
+                    ? m
+                    : {
+                        'role': m['role'],
+                        'content': [
+                          {'type': 'text', 'text': m['content']},
+                          for (final i in m['images'] as List)
+                            {
+                              'type': 'image_url',
+                              'image_url': {
+                                'url': 'data:${i['mime']};base64,${i['data']}',
+                              },
+                            },
+                        ],
+                      },
             ],
           }),
         );
@@ -350,6 +373,9 @@ class Gateway {
       final res = await client.send(req).timeout(const Duration(seconds: 150));
       if (res.statusCode != 200) {
         if (local != null) {
+          if (pictures && (res.statusCode == 400 || res.statusCode == 422)) {
+            fail('NO_VISION');
+          }
           _lmFailure(res.statusCode);
         }
         fail(jsonDecode(await res.stream.bytesToString())['error']);

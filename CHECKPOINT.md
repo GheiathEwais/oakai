@@ -47,6 +47,8 @@ The disposable test user added its own "QA Bedrock" connection through Settings 
 
 Not checked this round: the same journeys in a browser (web release rebuilt; gateway 200, anonymous API 401), sync of these chats, physical phone, archive/rename/branch regressions, and the 34 px action targets, which fall below the 48 dp accessibility guideline (follow-up for 06).
 
+- Spend-tracking gap (17:55 MST): user-created connections that reuse the owner's Bedrock key bypass `reserveTest`, so the ledger file undercounts. Calls by the QA user are tallied in TASKS.md. Before hosting, a per-user spend cap is needed for all connections.
+
 ## Test accounts and private records (reviewed 16:45 MST)
 
 Firebase Auth holds two accounts: the owner and one disposable test user, oakai05cb6e7ce104@example.com, created 2026-12-21 14:55 MST. That user has no Firestore documents and no Storage objects. It is currently signed in on the emulator. Its credential is in the private qa-mobbin-account.json, and `node qa-mobbin-auth.mjs delete`, run from the repository root, removes the account, its data and the credential file. The two test users from the morning run were already deleted, as recorded above. The private folder also holds `.env` (all provider fields set except KMS, AWS profile and HF repo/file), the Admin SDK file, the DPAPI provider key, the web config, the initial and profile-only rule snapshots, the SmolLM2 GGUF, Oakai.bundle (main at e479bbd), the Bedrock reservation counter (1 call, 3522 micro-USD reserved) and QA screenshots.

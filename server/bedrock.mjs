@@ -3,6 +3,7 @@ import {
   ListFoundationModelsCommand, ListInferenceProfilesCommand,
 } from '@aws-sdk/client-bedrock';
 import { BedrockRuntimeClient, ConverseStreamCommand } from '@aws-sdk/client-bedrock-runtime';
+import { bedrockImageBlocks } from './images.mjs';
 
 const messages = {
   BEDROCK_CONFIG: 'Provide a Bedrock API key and a valid AWS Region.',
@@ -229,8 +230,14 @@ export function converseInput({ model, messages, instructions, maxTokens }) {
     if (!['user', 'assistant'].includes(turn?.role) || typeof turn.content !== 'string' || !turn.content.trim()) {
       throw new BedrockError('BEDROCK_INPUT');
     }
-    if (turns.at(-1)?.role === turn.role) turns.at(-1).content[0].text += '\n\n' + turn.content;
-    else turns.push({ role: turn.role, content: [{ text: turn.content }] });
+    // Converse requires alternating roles; merge repeats, keeping images
+    // ahead of the text they belong to.
+    const images = bedrockImageBlocks(turn.images);
+    if (turns.at(-1)?.role === turn.role) {
+      const content = turns.at(-1).content;
+      content.at(-1).text += '\n\n' + turn.content;
+      content.splice(content.length - 1, 0, ...images);
+    } else turns.push({ role: turn.role, content: [...images, { text: turn.content }] });
   }
   const input = { modelId: model, messages: turns };
   if (instructions?.trim()) input.system = [{ text: instructions }];
