@@ -26,6 +26,7 @@ import 'find_in_chat.dart';
 import 'image_intent.dart';
 import 'image_turn.dart';
 import 'image_create.dart';
+import 'live_voice.dart';
 import 'pdf_text.dart';
 import 'chat_images.dart';
 
@@ -718,9 +719,11 @@ class _ChatViewState extends State<ChatView>
           child: Padding(
             padding: const EdgeInsets.all(14),
             child: FloatSurface(
-              child: SizedBox(
-                width: 270,
-                child: ListView(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 500),
+                child: SizedBox(
+                  width: 270,
+                  child: ListView(
                   padding: const EdgeInsets.symmetric(vertical: 10),
                   shrinkWrap: true,
                   children: [
@@ -732,6 +735,7 @@ class _ChatViewState extends State<ChatView>
                       (C.book, 'Library'),
                       (C.square_grid_2x2, 'Models and agents'),
                       (C.waveform, 'Voice chat'),
+                      (Icons.graphic_eq_rounded, 'Live voice'),
                     ])
                       ListTile(
                         leading: CircleAvatar(
@@ -748,10 +752,17 @@ class _ChatViewState extends State<ChatView>
                                     ? 'Needs an OpenAI or Gemini connection'
                                     : 'Describe it, or attach a photo to edit',
                               )
+                            : label == 'Live voice'
+                            ? Text(
+                                s.tool('live') == null
+                                    ? 'Needs an OpenAI connection'
+                                    : 'Real-time voice conversation',
+                              )
                             : null,
                         onTap: () => Navigator.pop(ctx, label),
                       ),
                   ],
+                  ),
                 ),
               ),
             ),
@@ -795,6 +806,15 @@ class _ChatViewState extends State<ChatView>
         await picker();
       case 'Voice chat':
         await useVoice();
+      case 'Live voice':
+        if (s.tool('live') == null) {
+          notice('Add an OpenAI connection in Settings › AI to use live voice.');
+        } else {
+          await Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => LiveVoicePage(gateway: s.gateway)),
+          );
+        }
     }
   }
 

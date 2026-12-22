@@ -287,6 +287,45 @@ async function api(req,res,path,signal) {
     await ref.set({toolOverrides:next},{merge:true});
     return reply(res,200,{toolOverrides:next});
   }
+  if(path==='/api/live/session') {
+    // Create a GPT-Live WebRTC session for real-time voice.
+    const {connectionId,sdp,voice='cedar'}=data;
+    check(typeof sdp==='string'&&sdp.trim().length>100,'INVALID_SDP');
+    const overrides=await getToolOverrides(uid);
+    const {config}=await toolFor(uid,'live',connectionId,overrides.live,signal);
+    check(config.type==='openai','NO_TOOL'); // Only OpenAI supports GPT-Live currently
+    const session={
+      model:'gpt-live-1.2',
+      speech_eagerness:'medium',
+      audio:{output:{voice}},
+      delegation:{
+        type:'responses',
+        responses:{
+          parallel_tool_calls:false,
+          model:'gpt-6-luna',
+          reasoning:{effort:'medium'},
+          tools:[{type:'web_search'}]
+        }
+      }
+    };
+    const liveRes=await fetch('https://api.openai.com/v1/live/sessions',{
+      method:'POST',
+      headers:{
+        'Authorization':`Bearer ${unseal(config.box,uid+'/'+config.id)}`,
+        'Content-Type':'application/json'
+      },
+      body:JSON.stringify({session,transport:{type:'webrtc',sdp}}),
+      signal
+    });
+    const result=await liveRes.json();
+    check(liveRes.ok,result.error?.message||'LIVE_SESSION_FAILED');
+    return reply(res,200,{
+      sessionId:result.id,
+      sdp:result.transport?.sdp,
+      model:session.model,
+      connectionId:config.id
+    });
+  }
   reply(res,404,{error:'NOT_FOUND'});
 }
 const server=createServer(async(req,res)=>{
