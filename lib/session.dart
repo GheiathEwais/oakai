@@ -444,7 +444,8 @@ class Session extends ChangeNotifier {
     if (sending) return;
     if (turns.isNotEmpty && id != selectedId) {
       final wasTemporary = temporary;
-      newChat();
+      final hadProject = currentProjectId != null;
+      newChat(keepProject: hadProject);
       temporary = wasTemporary;
     }
     selectedId = id;
@@ -457,12 +458,16 @@ class Session extends ChangeNotifier {
     clear();
   }
 
-  void newChat() {
+  void newChat({bool keepProject = false}) {
     if (sending) return;
     temporary = false;
     currentId = null;
     turns = [];
     selectedId = null;
+    if (!keepProject) {
+      currentProjectId = null;
+      _projectInstructions = null;
+    }
     clear();
   }
 
@@ -960,7 +965,8 @@ class Session extends ChangeNotifier {
         }
       } else {
         // Gateway yields {text: ...} or {thinking: ...}
-        await for (final chunk in gateway.generate(active, context, local)) {
+        final instructions = _fullInstructions(active);
+        await for (final chunk in gateway.generate(active, context, local, instructions: instructions)) {
           if (_cancelled || _disposed) break;
           if (chunk['text'] != null) reply['text'] += chunk['text'];
           if (chunk['thinking'] != null) {

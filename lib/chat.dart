@@ -65,7 +65,8 @@ class _ChatViewState extends State<ChatView>
   bool drawerOpen = false,
       collapsed = false,
       voiceConsent = false,
-      showDown = false;
+      showDown = false,
+      _wasSending = false;
 
   // Find in chat (references 047–048): a pill replaces the header, the
   // composer hides, and the current match is tinted and scrolled into view.
@@ -90,6 +91,7 @@ class _ChatViewState extends State<ChatView>
   @override
   void initState() {
     super.initState();
+    if (s.speechSpeed != 1.0) voice.setSpeed(s.speechSpeed);
     s.addListener(_onChanged);
     scroll.addListener(() {
       final visible = scroll.hasClients && scroll.position.extentAfter > 180;
@@ -119,6 +121,15 @@ class _ChatViewState extends State<ChatView>
     if (finding) {
       setState(() {});
       return;
+    }
+    final wasSending = _wasSending;
+    _wasSending = s.sending;
+    if (wasSending && !s.sending && s.autoReadResponses && s.turns.isNotEmpty) {
+      final last = s.turns.last;
+      if (last['role'] == 'assistant' && last['text'] is String) {
+        final text = (last['text'] as String).trim();
+        if (text.isNotEmpty) useVoice(read: text);
+      }
     }
     final bottom = !scroll.hasClients || scroll.position.extentAfter < 100;
     setState(() {});
@@ -1180,7 +1191,7 @@ class _ChatViewState extends State<ChatView>
                       await s.setProject(projectId);
                     }
                     if (action == 'newChat') {
-                      s.newChat();
+                      s.newChat(keepProject: true);
                     } else if (action == 'openChat') {
                       final chatId = result['chatId'] as String?;
                       final chat = s.chats.where((c) => c['id'] == chatId).firstOrNull;
@@ -2064,11 +2075,11 @@ class _ChatViewState extends State<ChatView>
                               ),
                             const SizedBox(width: 6),
                             Material(
-                              color: s.sending || !sendable && !s.voiceEnabled
-                                  ? colors.onSurface.withValues(alpha: .3)
-                                  : s.sending
-                                      ? colors.onSurface
-                                      : accent,
+                              color: s.sending
+                                  ? colors.onSurface
+                                  : sendable || s.voiceEnabled
+                                      ? accent
+                                      : colors.onSurface.withValues(alpha: .3),
                               shape: const CircleBorder(),
                               child: chatButton(
                                 s.sending

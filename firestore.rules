@@ -21,7 +21,7 @@ service cloud.firestore {
       match /chats/{chat} {
         allow read, delete: if isOwner(uid);
         allow create, update: if isOwner(uid)
-          && request.resource.data.keys().hasOnly(['title','messages','choice','updated','pinned','archived'])
+          && request.resource.data.keys().hasOnly(['title','messages','choice','updated','pinned','archived','projectId'])
           && request.resource.data.title is string
           && request.resource.data.title.size() <= 150
           && request.resource.data.messages is list
@@ -41,6 +41,21 @@ service cloud.firestore {
         allow create, update: if isOwner(uid)
           && request.resource.data.keys().hasOnly(['default','enabled'])
           && request.resource.data.enabled is map && request.resource.data.default is string;
+      }
+      match /settings/personalization {
+        allow get, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && request.resource.data.keys().hasOnly(['aboutYou','responseStyle','searchEnabled','canvasEnabled','voiceEnabled'])
+          && (request.resource.data.aboutYou is string || !('aboutYou' in request.resource.data))
+          && (request.resource.data.responseStyle is string || !('responseStyle' in request.resource.data));
+      }
+      match /projects/{project} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && request.resource.data.keys().hasOnly(['name','emoji','description','instructions','sources','updated','chatCount'])
+          && request.resource.data.name is string
+          && request.resource.data.name.size() <= 100
+          && request.resource.data.updated is int;
       }
     }
     // All other paths, including server-managed provider secrets, stay private.

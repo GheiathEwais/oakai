@@ -393,7 +393,14 @@ class Gateway {
 
   /// Yields text chunks and thinking chunks from the model.
   /// Each chunk is either {'text': content} or {'thinking': content}.
-  Stream<Map<String, String>> generate(Choice choice, List<Data> turns, Data? local) async* {
+  /// Pass [instructions] to include custom/project instructions; defaults to
+  /// agent instructions only.
+  Stream<Map<String, String>> generate(
+    Choice choice,
+    List<Data> turns,
+    Data? local, {
+    String? instructions,
+  }) async* {
     final client = http.Client();
     _active = client;
     try {
@@ -407,7 +414,9 @@ class Gateway {
             },
       ];
       final pictures = messages.any((m) => m['images'] != null);
-      final instructions = choice.instructions;
+      final effectiveInstructions = instructions?.isNotEmpty == true
+          ? instructions!
+          : choice.instructions;
       late final http.Request req;
       if (local != null) {
         req = _local(local, 'POST', '/v1/chat/completions');
@@ -417,8 +426,8 @@ class Gateway {
             'model': choice.model,
             'stream': true,
             'messages': [
-              if (instructions.isNotEmpty)
-                {'role': 'system', 'content': instructions},
+              if (effectiveInstructions.isNotEmpty)
+                {'role': 'system', 'content': effectiveInstructions},
               // OpenAI-compatible content parts for pictures.
               for (final m in messages)
                 m['images'] == null
@@ -444,7 +453,7 @@ class Gateway {
           'connectionId': choice.connection,
           'model': choice.model,
           'messages': messages,
-          'instructions': instructions,
+          'instructions': effectiveInstructions,
         });
       }
       final res = await client.send(req).timeout(const Duration(seconds: 150));

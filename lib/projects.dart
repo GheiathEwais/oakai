@@ -34,7 +34,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
       builder: (_) => _ProjectEditor(uid: widget.user.uid),
     );
     if (result != null && mounted) {
-      await Navigator.push(
+      final detail = await Navigator.push<Data>(
         context,
         MaterialPageRoute(
           builder: (_) => ProjectDetailPage(
@@ -43,6 +43,9 @@ class _ProjectsPageState extends State<ProjectsPage> {
           ),
         ),
       );
+      if (detail != null && mounted) {
+        Navigator.pop(context, detail);
+      }
     }
   }
 
@@ -116,15 +119,20 @@ class _ProjectsPageState extends State<ProjectsPage> {
                 description: data['description'] as String? ?? '',
                 chatCount: (data['chatCount'] as int?) ?? 0,
                 sourceCount: (data['sources'] as List?)?.length ?? 0,
-                onTap: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => ProjectDetailPage(
-                      user: widget.user,
-                      projectId: doc.id,
+                onTap: () async {
+                  final result = await Navigator.push<Data>(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => ProjectDetailPage(
+                        user: widget.user,
+                        projectId: doc.id,
+                      ),
                     ),
-                  ),
-                ),
+                  );
+                  if (result != null && mounted) {
+                    Navigator.pop(context, result);
+                  }
+                },
               );
             },
           );
