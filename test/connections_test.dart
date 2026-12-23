@@ -85,13 +85,13 @@ void main() {
       },
     ];
 
-    test('enables a visible custom instance and omits unavailable IDs', () {
+    test('enables a visible custom instance and lists unloaded downloads', () {
       final models = Gateway.localModels(catalog, {
         'vectors',
         'chat',
         'custom',
       }, '');
-      expect(models.map((m) => m['id']), ['custom', 'chat']);
+      expect(models.map((m) => m['id']), ['custom', 'downloaded', 'chat']);
       expect(models.first['name'], 'custom');
       expect(models.first['loaded'], isTrue);
       expect(models.first['enabled'], isTrue);
@@ -100,15 +100,17 @@ void main() {
     });
 
     test('recognizes a running model visible only by its catalog key', () {
-      final model = Gateway.localModels(catalog, {'chat'}, '').single;
+      final model = Gateway.localModels(catalog, {'chat'}, '').first;
       expect(model['id'], 'chat');
       expect(model['name'], 'Chat model');
       expect(model['loaded'], isTrue);
       expect(model['enabled'], isTrue);
     });
 
-    test('requires explicit selection for a visible unloaded model', () {
-      final model = Gateway.localModels(catalog, {'downloaded'}, '').single;
+    test('requires explicit selection for an unloaded model', () {
+      // LM Studio omits unloaded models from /v1/models when just-in-time
+      // loading is off, so the catalog entry alone makes one selectable.
+      final model = Gateway.localModels(catalog, {}, '').single;
       expect(model['available'], isTrue);
       expect(model['loaded'], isFalse);
       expect(model['enabled'], isFalse);
@@ -121,17 +123,32 @@ void main() {
       expect(choices.last['enabled'], isFalse);
     });
 
-    test('distinguishes no usable model from an unavailable preference', () {
-      expect(
-        () => Gateway.localModels(catalog, {'vectors'}, ''),
-        throwsA(
-          isA<OakError>().having(
-            (e) => e.message,
-            'message',
-            contains('Load a chat model'),
-          ),
-        ),
-      );
+    test('keeps the details needed to choose and manage a model', () {
+      final model = Gateway.localModels([
+        {
+          'type': 'llm',
+          'key': 'qwen/qwen3-4b',
+          'publisher': 'qwen',
+          'size_bytes': 2279145003,
+          'params_string': '4B',
+          'max_context_length': 40960,
+          'format': 'gguf',
+          'quantization': {'name': 'Q4_K_M', 'bits_per_weight': 4},
+          'capabilities': {'vision': false, 'trained_for_tool_use': true},
+          'loaded_instances': [],
+        },
+      ], {}, '').single;
+      expect(model, containsPair('vision', false));
+      expect(model, containsPair('size_bytes', 2279145003));
+      expect(model, containsPair('params_string', '4B'));
+      expect(model, containsPair('quantization', 'Q4_K_M'));
+      expect(model, containsPair('max_context_length', 40960));
+      expect(model, containsPair('format', 'gguf'));
+      expect(model, containsPair('publisher', 'qwen'));
+    });
+
+    test('connects to an empty server but rejects a missing preference', () {
+      expect(Gateway.localModels([catalog.first], {'vectors'}, ''), isEmpty);
       expect(
         () => Gateway.localModels(catalog, {'custom'}, 'private'),
         throwsA(
