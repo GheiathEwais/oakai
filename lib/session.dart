@@ -11,6 +11,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'chat_images.dart';
 import 'connections.dart';
 import 'gguf.dart';
+import 'model_downloads.dart';
 export 'connections.dart';
 
 class Session extends ChangeNotifier {
@@ -20,6 +21,11 @@ class Session extends ChangeNotifier {
   final User user;
   final Gateway gateway;
   late final gguf = GgufStore(user.uid);
+  late final downloads = ModelDownloads(
+    user.uid,
+    gguf,
+    onInstalled: refreshModels,
+  );
   late final images = ChatImages(user.uid);
 
   static Iterable<String> _imageIds(Iterable<Data> chats) sync* {
@@ -43,23 +49,6 @@ class Session extends ChangeNotifier {
       libraryError = friendly(e);
     }
     update();
-  }
-
-  Future<void> installModel({
-    required String name,
-    required int size,
-    required Stream<List<int>> bytes,
-    String? sha256,
-    required void Function(double) progress,
-  }) async {
-    await gguf.install(
-      name: name,
-      size: size,
-      bytes: bytes,
-      sha256: sha256,
-      progress: progress,
-    );
-    await refreshModels();
   }
 
   Future<void> uninstallModel(Data model) async {
@@ -283,6 +272,7 @@ class Session extends ChangeNotifier {
   ];
   Future<void> _init() async {
     unawaited(refreshModels());
+    unawaited(downloads.start());
     subscriptions.add(
       home.collection('agents').snapshots().listen((snap) {
         agents = docs(snap);
@@ -1115,6 +1105,7 @@ class Session extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     stop();
+    downloads.dispose();
     unawaited(gguf.dispose());
     for (final s in subscriptions) {
       s.cancel();

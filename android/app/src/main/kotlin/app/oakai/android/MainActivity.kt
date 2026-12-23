@@ -14,6 +14,7 @@ class MainActivity : FlutterActivity() {
     private val requestFile = 4651
     private val worker = Executors.newSingleThreadExecutor()
     private var pending: MethodChannel.Result? = null
+    private var models: ModelDownloads? = null
     // Only the serial worker touches these fields. Dart never supplies a URI.
     private var selected: Uri? = null
     private var input: InputStream? = null
@@ -38,6 +39,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        models = ModelDownloads(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.oakai.android/document")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -104,6 +106,7 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         worker.execute { closeFile() }
         worker.shutdown()
+        models?.close()
         super.onDestroy()
     }
 }
