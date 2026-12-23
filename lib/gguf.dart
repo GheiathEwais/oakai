@@ -36,9 +36,18 @@ void _checkHeader(Uint8List bytes, int size) {
 }
 
 class GgufStore {
-  GgufStore(String uid)
+  GgufStore(String uid, {GgufFiles? files})
     : _owner = uid,
-      _files = GgufFiles(crypto.sha256.convert(utf8.encode(uid)).toString());
+      _files = files ?? GgufFiles(folderFor(uid));
+
+  /// The account's folder name. The UID itself never becomes a path.
+  static String folderFor(String uid) =>
+      crypto.sha256.convert(utf8.encode(uid)).toString();
+
+  static String newId() {
+    final random = Random.secure();
+    return hex.encode(List.generate(16, (_) => random.nextInt(256)));
+  }
 
   final String _owner;
   final GgufFiles _files;
@@ -94,6 +103,59 @@ class GgufStore {
     return models;
   }
 
+  Future<bool> hasDigest(String sha256) async =>
+      (await list()).any((m) => m['key'] == _modelKey(sha256));
+
+  Future<void> sweep(Set<String> keep) => _files.sweep(keep);
+
+  /// Publishes a file the system downloaded, once its contents match what
+  /// Hugging Face listed. Deletes it otherwise.
+  Future<void> adopt({
+    required String id,
+    required String name,
+    required int size,
+    required String sha256,
+    required int actualSize,
+    required String actualSha256,
+    required Uint8List header,
+  }) async {
+    if (!_idPattern.hasMatch(id)) throw _unavailable;
+    try {
+      if (actualSize != size ||
+          size <= 24 ||
+          header.length != 24 ||
+          await _files.size('$id.gguf') != size) {
+        throw _invalidFile;
+      }
+      _checkHeader(header, size);
+      if (actualSha256 != sha256) {
+        throw const OakError(
+          'The SHA-256 checksum does not match. Download the file again.',
+        );
+      }
+      if (await hasDigest(sha256)) {
+        throw const OakError('This model is already installed.');
+      }
+      await _files.write(
+        '$id.json',
+        Stream.value(
+          utf8.encode(
+            jsonEncode({'name': name, 'size': size, 'sha256': sha256}),
+          ),
+        ),
+      );
+    } catch (_) {
+      for (final file in ['$id.json', '$id.gguf']) {
+        try {
+          await _files.delete(file);
+        } catch (_) {
+          // The file may never have been created.
+        }
+      }
+      rethrow;
+    }
+  }
+
   Future<void> install({
     required String name,
     required int size,
@@ -109,8 +171,7 @@ class GgufStore {
         !_hashPattern.hasMatch(expected)) {
       throw const OakError('Enter a 64-character SHA-256 checksum.');
     }
-    final random = Random.secure();
-    final id = hex.encode(List.generate(16, (_) => random.nextInt(256)));
+    final id = newId();
     final digest = AccumulatorSink<crypto.Digest>();
     final hash = crypto.sha256.startChunkedConversion(digest);
     final header = Uint8List(24);

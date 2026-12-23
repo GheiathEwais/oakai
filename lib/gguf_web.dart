@@ -39,6 +39,9 @@ class GgufFiles {
       .getFileHandle(name, web.FileSystemGetFileOptions(create: create))
       .toDart;
 
+  /// Another tab may still be installing, so leave partial files alone.
+  Future<void> sweep(Set<String> keep) async {}
+
   Stream<String> names() async* {
     final keys = _Directory(await _folder()).keys();
     while (true) {
