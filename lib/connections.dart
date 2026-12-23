@@ -317,10 +317,11 @@ class Gateway {
           if (instance['id'] is String) instance['id'] as String,
       };
       // The native catalog includes downloaded files. Completions may expose
-      // a custom instance name, or only the models currently in memory.
+      // a custom instance name, or only the models currently in memory, so a
+      // downloaded model that isn't loaded is listed from the catalog alone.
       final ids = {
         ...loaded.where(visible.contains),
-        if (visible.contains(key)) key,
+        if (visible.contains(key) || loaded.isEmpty) key,
       };
       if (ids.isEmpty) continue;
       for (final id in ids) {
@@ -333,13 +334,21 @@ class Gateway {
           'available': true,
           'loaded': running,
           'enabled': preferred.isEmpty ? running : id == preferred,
+          'key': key,
+          if (m['capabilities']?['vision'] is bool)
+            'vision': m['capabilities']['vision'],
+          for (final field in const [
+            'size_bytes',
+            'params_string',
+            'max_context_length',
+            'format',
+            'publisher',
+          ])
+            if (m[field] != null) field: m[field],
+          if (m['quantization']?['name'] is String)
+            'quantization': m['quantization']['name'],
         });
       }
-    }
-    if (models.isEmpty) {
-      throw const OakError(
-        'Load a chat model in LM Studio, then connect again.',
-      );
     }
     if (preferred.isNotEmpty && !models.any((m) => m['enabled'] == true)) {
       throw const OakError(
