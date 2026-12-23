@@ -600,7 +600,8 @@ void main() {
       await t.pump(const Duration(minutes: 1));
       expect((voice.speaking, voice.paused), (true, false));
       await event(t, 'speak.onComplete');
-      expect((voice.speaking, errors), (false, isEmpty));
+      expect(voice.speaking, isFalse);
+      expect(errors, isEmpty);
       voice.dispose();
     });
 
