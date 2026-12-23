@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'session.dart';
 import 'document.dart';
 import 'model_library.dart';
+import 'voice.dart';
 
 class AiSettings extends StatefulWidget {
   const AiSettings({super.key, required this.session});
@@ -256,6 +257,79 @@ class _AiSettingsState extends _SettingsState<AiSettings> {
                 ),
               );
               if (picked != null) await controller.setVoice(speed: picked);
+            },
+          ),
+        if (!controller.naturalVoice)
+          _Row(
+            title: 'Device voice',
+            icon: Icons.record_voice_over_outlined,
+            detail: controller.deviceVoiceName?.split('.').last.replaceAll('_', ' ') ?? 'System default',
+            trailing: const Icon(Icons.unfold_more_rounded),
+            onTap: () async {
+              final deviceVoices = await VoiceController.getDeviceVoices();
+              if (!context.mounted) return;
+              final picked = await showModalBottomSheet<({String name, String locale})>(
+                context: context,
+                showDragHandle: true,
+                isScrollControlled: true,
+                builder: (ctx) => DraggableScrollableSheet(
+                  initialChildSize: 0.6,
+                  minChildSize: 0.3,
+                  maxChildSize: 0.9,
+                  expand: false,
+                  builder: (ctx, scrollController) {
+                    final grouped = <String, List<({String name, String locale, String displayName})>>{};
+                    for (final v in deviceVoices) {
+                      final lang = v.locale.split('-').first.split('_').first;
+                      (grouped[lang] ??= []).add(v);
+                    }
+                    final languages = grouped.keys.toList()..sort();
+                    return SafeArea(
+                      child: ListView(
+                        controller: scrollController,
+                        children: [
+                          ListTile(
+                            title: const Text('System default'),
+                            trailing: controller.deviceVoiceName == null
+                                ? const Icon(Icons.check_rounded)
+                                : null,
+                            onTap: () => Navigator.pop(ctx, (name: '', locale: '')),
+                          ),
+                          const Divider(),
+                          for (final lang in languages) ...[
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                              child: Text(
+                                lang.toUpperCase(),
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                            for (final v in grouped[lang]!)
+                              ListTile(
+                                title: Text(v.displayName),
+                                subtitle: Text(v.locale),
+                                trailing: v.name == controller.deviceVoiceName
+                                    ? const Icon(Icons.check_rounded)
+                                    : null,
+                                onTap: () => Navigator.pop(ctx, (name: v.name, locale: v.locale)),
+                              ),
+                          ],
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              );
+              if (picked != null) {
+                await controller.setVoice(
+                  deviceName: picked.name.isEmpty ? null : picked.name,
+                  deviceLocale: picked.locale.isEmpty ? null : picked.locale,
+                );
+              }
             },
           ),
         _Row(

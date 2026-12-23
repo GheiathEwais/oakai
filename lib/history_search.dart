@@ -432,7 +432,13 @@ class _HistorySearchState extends State<HistorySearch> {
     if (!widget.library && _match == null) {
       return _empty(colors, CupertinoIcons.search, 'Search chats and files');
     }
-    if (results.isEmpty) {
+
+    // Show folders first when in library mode without search and not in a folder
+    final folders = widget.library && _match == null && _currentFolderId == null
+        ? widget.session.folders
+        : <Data>[];
+
+    if (results.isEmpty && folders.isEmpty) {
       if (widget.session.loading) {
         return const Center(child: CircularProgressIndicator.adaptive());
       }
@@ -441,37 +447,199 @@ class _HistorySearchState extends State<HistorySearch> {
       }
       return _empty(colors, CupertinoIcons.search, 'No results', reset: true);
     }
-    final key = ValueKey((_scope, _match?.pattern));
-    if (widget.library && _match == null) {
+
+    final key = ValueKey((_scope, _match?.pattern, _currentFolderId));
+    final useGrid = widget.library && _match == null && widget.session.libraryGridView;
+
+    if (useGrid) {
       return LayoutBuilder(
         builder: (context, box) {
           final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+          final totalCount = folders.length + results.length;
           return GridView.builder(
             key: key,
             padding: const EdgeInsets.fromLTRB(16, 2, 16, 18),
-            itemCount: results.length,
+            itemCount: totalCount,
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: (box.maxWidth / (165 * scale)).floor().clamp(
-                1,
-                4,
-              ),
+              crossAxisCount: (box.maxWidth / (165 * scale)).floor().clamp(1, 4),
               crossAxisSpacing: 14,
               mainAxisSpacing: 14,
               mainAxisExtent: 164 * scale.clamp(1, 2),
             ),
-            itemBuilder: (_, index) => _card(colors, results[index]),
+            itemBuilder: (_, index) {
+              if (index < folders.length) {
+                return _folderCard(colors, folders[index]);
+              }
+              return _card(colors, results[index - folders.length]);
+            },
           );
         },
       );
     }
+
+    final totalCount = folders.length + results.length;
     return ListView.builder(
       key: key,
       padding: const EdgeInsets.symmetric(vertical: 8),
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      itemCount: results.length,
-      itemBuilder: (_, index) => _row(colors, results[index]),
+      itemCount: totalCount,
+      itemBuilder: (_, index) {
+        if (index < folders.length) {
+          return _folderRow(colors, folders[index]);
+        }
+        return _row(colors, results[index - folders.length]);
+      },
     );
+  }
+
+  Widget _folderCard(ColorScheme colors, Data folder) {
+    final name = folder['name'] as String? ?? 'Untitled';
+    return Semantics(
+      button: true,
+      label: 'Folder: $name',
+      child: Material(
+        color: colors.surfaceContainerLow,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: colors.outlineVariant),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => setState(() => _currentFolderId = folder['id'] as String?),
+          onLongPress: () => _showFolderOptions(folder),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.folder_rounded, size: 48, color: colors.primary),
+                const SizedBox(height: 12),
+                Text(
+                  name,
+                  maxLines: 2,
+                  textAlign: TextAlign.center,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 14),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _folderRow(ColorScheme colors, Data folder) {
+    final name = folder['name'] as String? ?? 'Untitled';
+    return Semantics(
+      button: true,
+      label: 'Folder: $name',
+      child: InkWell(
+        onTap: () => setState(() => _currentFolderId = folder['id'] as String?),
+        onLongPress: () => _showFolderOptions(folder),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          child: Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(11),
+                  color: colors.primaryContainer,
+                ),
+                child: Icon(Icons.folder_rounded, size: 22, color: colors.primary),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Text(
+                  name,
+                  style: TextStyle(
+                    fontSize: 17,
+                    letterSpacing: -.25,
+                    color: colors.onSurface,
+                  ),
+                ),
+              ),
+              Icon(Icons.chevron_right_rounded, color: colors.onSurfaceVariant),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showFolderOptions(Data folder) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.edit_rounded),
+              title: const Text('Rename'),
+              onTap: () => Navigator.pop(ctx, 'rename'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_rounded, color: Colors.red),
+              title: const Text('Delete', style: TextStyle(color: Colors.red)),
+              onTap: () => Navigator.pop(ctx, 'delete'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    if (action == 'rename') {
+      final newName = await showDialog<String>(
+        context: context,
+        builder: (ctx) {
+          final input = TextEditingController(text: folder['name'] as String?);
+          return AlertDialog(
+            title: const Text('Rename folder'),
+            content: TextField(
+              controller: input,
+              autofocus: true,
+              decoration: const InputDecoration(border: OutlineInputBorder()),
+              onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, input.text.trim()),
+                child: const Text('Rename'),
+              ),
+            ],
+          );
+        },
+      );
+      if (newName != null && newName.isNotEmpty && mounted) {
+        await widget.session.saveFolder({...folder, 'name': newName});
+        setState(() {});
+      }
+    } else if (action == 'delete') {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Delete folder?'),
+          content: const Text('Notes in this folder will be moved out, not deleted.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+              child: const Text('Delete'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed == true && mounted) {
+        await widget.session.deleteFolder(folder['id'] as String);
+        setState(() {});
+      }
+    }
   }
 
   Widget _empty(
@@ -578,61 +746,106 @@ class _HistorySearchState extends State<HistorySearch> {
         child: Icon(icon, size: 22, color: colors.onSurface),
       );
 
-  Widget _card(ColorScheme colors, _Result item) => Semantics(
-    button: true,
-    label: '${item.document ? "Document" : "Chat"}: ${item.title}',
-    child: Material(
-      color: colors.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: colors.outlineVariant),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: () => _preview(item),
-        child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Text(
-                  item.text,
-                  maxLines: 5,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13,
-                    height: 1.35,
-                    color: colors.onSurfaceVariant,
+  IconData _iconFor(_ItemType type) => switch (type) {
+    _ItemType.document => CupertinoIcons.doc_text,
+    _ItemType.note => CupertinoIcons.pencil,
+    _ItemType.chat => CupertinoIcons.chat_bubble,
+  };
+
+  String _labelFor(_ItemType type) => switch (type) {
+    _ItemType.document => 'Document',
+    _ItemType.note => 'Note',
+    _ItemType.chat => 'Chat',
+  };
+
+  Widget _card(ColorScheme colors, _Result item) {
+    final isNote = item.type == _ItemType.note;
+    return Semantics(
+      button: true,
+      label: '${_labelFor(item.type)}: ${item.title}',
+      child: Material(
+        color: colors.surfaceContainerLow,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: colors.outlineVariant),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => isNote ? _open(item) : _preview(item),
+          onLongPress: isNote ? () => _showNoteOptions(item) : null,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Text(
+                    item.text,
+                    maxLines: 5,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      height: 1.35,
+                      color: colors.onSurfaceVariant,
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(height: 12),
-              ExcludeSemantics(
-                child: Row(
-                  children: [
-                    const Icon(CupertinoIcons.doc_text, size: 17),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        item.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w500,
-                          fontSize: 14,
+                const SizedBox(height: 12),
+                ExcludeSemantics(
+                  child: Row(
+                    children: [
+                      Icon(_iconFor(item.type), size: 17),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          item.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w500,
+                            fontSize: 14,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
+
+  Future<void> _showNoteOptions(_Result item) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.folder_rounded),
+              title: const Text('Move to folder'),
+              onTap: () => Navigator.pop(ctx, 'move'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_rounded, color: Colors.red),
+              title: const Text('Delete', style: TextStyle(color: Colors.red)),
+              onTap: () => Navigator.pop(ctx, 'delete'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    if (action == 'move') {
+      await _moveToFolder(item);
+    } else if (action == 'delete') {
+      await _deleteNote(item);
+    }
+  }
 
   Widget _row(ColorScheme colors, _Result item) => Semantics(
     button: true,
@@ -710,28 +923,72 @@ class _HistorySearchState extends State<HistorySearch> {
     );
   }
 
-  Widget _header(BuildContext context, String title) => Padding(
-    padding: const EdgeInsets.all(14),
-    child: Row(
-      children: [
-        const SizedBox(width: 48),
-        Expanded(
-          child: Text(
-            title,
-            textAlign: TextAlign.center,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontWeight: FontWeight.w600,
-              fontSize: 17,
-              letterSpacing: -.3,
+  Widget _header(BuildContext context, String title) {
+    final colors = Theme.of(context).colorScheme;
+    final inFolder = _currentFolderId != null;
+    final folder = inFolder
+        ? widget.session.folders
+              .where((f) => f['id'] == _currentFolderId)
+              .firstOrNull
+        : null;
+    final displayTitle = folder != null ? folder['name'] as String? ?? 'Folder' : title;
+
+    return Padding(
+      padding: const EdgeInsets.all(14),
+      child: Row(
+        children: [
+          if (widget.library && inFolder)
+            IconButton(
+              tooltip: 'Back',
+              onPressed: () => setState(() => _currentFolderId = null),
+              icon: const Icon(Icons.arrow_back_rounded),
+            )
+          else if (widget.library)
+            PopupMenuButton<String>(
+              tooltip: 'Options',
+              icon: const Icon(Icons.add_rounded),
+              onSelected: (v) {
+                if (v == 'note') _createNote();
+                if (v == 'folder') _createFolder();
+              },
+              itemBuilder: (_) => [
+                const PopupMenuItem(value: 'note', child: Text('New note')),
+                const PopupMenuItem(value: 'folder', child: Text('New folder')),
+              ],
+            )
+          else
+            const SizedBox(width: 48),
+          Expanded(
+            child: Text(
+              displayTitle,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontWeight: FontWeight.w600,
+                fontSize: 17,
+                letterSpacing: -.3,
+              ),
             ),
           ),
-        ),
-        _close(context),
-      ],
-    ),
-  );
+          if (widget.library && !inFolder)
+            IconButton(
+              tooltip: widget.session.libraryGridView ? 'List view' : 'Grid view',
+              onPressed: () =>
+                  widget.session.setLibraryGridView(!widget.session.libraryGridView),
+              icon: Icon(
+                widget.session.libraryGridView
+                    ? Icons.view_list_rounded
+                    : Icons.grid_view_rounded,
+                color: colors.onSurfaceVariant,
+              ),
+            )
+          else
+            _close(context),
+        ],
+      ),
+    );
+  }
 
   Widget _close(BuildContext context) => _floating(
     Theme.of(context).colorScheme,

@@ -37,6 +37,11 @@ class VoiceController extends ChangeNotifier {
 
   /// Provider speech for one chunk of text, or null to use the device voice.
   Future<({Uint8List audio, String mime})> Function(String text)? natural;
+
+  /// Device voice settings from Session.
+  String? deviceVoiceName;
+  String? deviceVoiceLocale;
+
   ValueChanged<String>? _onError;
   TextEditingController? _target;
   String _prefix = '', _expected = '';
@@ -282,6 +287,11 @@ class VoiceController extends ChangeNotifier {
     }
     _usingNatural = false;
     await _tts.setSpeechRate(_speed);
+    if (deviceVoiceName != null) {
+      await _tts.setVoice({'name': deviceVoiceName!, 'locale': deviceVoiceLocale ?? ''});
+    } else if (deviceVoiceLocale != null) {
+      await _tts.setLanguage(deviceVoiceLocale!);
+    }
     _tts.setErrorHandler((_) => _error(epoch, _audioUnavailable));
     _tts.setCancelHandler(() {
       if (_current(epoch)) unawaited(stop());
@@ -386,6 +396,40 @@ class VoiceController extends ChangeNotifier {
     unawaited(_durationSub?.cancel());
     unawaited(_player?.dispose());
     super.dispose();
+  }
+
+  /// Returns available device voices grouped by locale.
+  static Future<List<({String name, String locale, String displayName})>> getDeviceVoices() async {
+    final tts = FlutterTts();
+    try {
+      final voices = await tts.getVoices as List?;
+      if (voices == null) return [];
+      final result = <({String name, String locale, String displayName})>[];
+      for (final v in voices) {
+        if (v is! Map) continue;
+        final name = v['name'] as String?;
+        final locale = v['locale'] as String?;
+        if (name == null || locale == null) continue;
+        final displayName = name.replaceAll(RegExp(r'^com\.[a-z]+\.(speech|tts)\.'), '').replaceAll('_', ' ');
+        result.add((name: name, locale: locale, displayName: displayName));
+      }
+      result.sort((a, b) => a.locale.compareTo(b.locale));
+      return result;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  /// Returns available TTS languages.
+  static Future<List<String>> getDeviceLanguages() async {
+    final tts = FlutterTts();
+    try {
+      final languages = await tts.getLanguages as List?;
+      if (languages == null) return [];
+      return languages.whereType<String>().toList()..sort();
+    } catch (_) {
+      return [];
+    }
   }
 }
 
@@ -671,9 +715,17 @@ class VoicePage extends StatefulWidget {
 class _VoicePageState extends State<VoicePage> {
   final _draft = TextEditingController();
   final _startTime = DateTime.now();
+  late final int _initialTurnCount;
   Session get session => widget.session;
   VoiceController get voice => widget.voice;
   int get _turnCount => session.turns.length;
+  int get _voiceExchanges => ((session.turns.length - _initialTurnCount) / 2).ceil();
+
+  @override
+  void initState() {
+    super.initState();
+    _initialTurnCount = session.turns.length;
+  }
 
   String get _reply {
     final last = session.turns.lastOrNull;
@@ -713,10 +765,27 @@ class _VoicePageState extends State<VoicePage> {
     super.dispose();
   }
 
+  Future<void> _close() async {
+    unawaited(voice.stop());
+    final duration = DateTime.now().difference(_startTime);
+    final exchanges = _voiceExchanges;
+    if (exchanges > 0 && mounted) {
+      await showDialog<int?>(
+        context: context,
+        builder: (_) => VoiceSessionSummary(
+          duration: duration,
+          exchanges: exchanges,
+        ),
+      );
+    }
+    if (mounted) Navigator.pop(context);
+  }
+
   @override
   Widget build(BuildContext context) => PopScope<void>(
+    canPop: false,
     onPopInvokedWithResult: (popped, _) {
-      if (popped) unawaited(voice.stop());
+      if (!popped) _close();
     },
     child: Scaffold(
       body: SafeArea(
@@ -895,7 +964,7 @@ class _VoicePageState extends State<VoicePage> {
   }
 }
 
-class _SessionStats extends StatelessWidget {
+class _SessionStats extends StatefulWidget {
   const _SessionStats({
     required this.turnCount,
     required this.startTime,
@@ -904,6 +973,27 @@ class _SessionStats extends StatelessWidget {
   final int turnCount;
   final DateTime startTime;
   final ColorScheme colors;
+
+  @override
+  State<_SessionStats> createState() => _SessionStatsState();
+}
+
+class _SessionStatsState extends State<_SessionStats> {
+  late Timer _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
 
   String _formatDuration(Duration d) {
     final minutes = d.inMinutes;
@@ -914,14 +1004,14 @@ class _SessionStats extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final duration = DateTime.now().difference(startTime);
-    final exchanges = (turnCount / 2).ceil();
+    final duration = DateTime.now().difference(widget.startTime);
+    final exchanges = (widget.turnCount / 2).ceil();
     return Padding(
       padding: const EdgeInsets.only(bottom: 24),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
         decoration: BoxDecoration(
-          color: colors.surfaceContainerLow,
+          color: widget.colors.surfaceContainerLow,
           borderRadius: BorderRadius.circular(16),
         ),
         child: Row(
@@ -930,33 +1020,114 @@ class _SessionStats extends StatelessWidget {
             Icon(
               Icons.chat_outlined,
               size: 16,
-              color: colors.onSurface.withValues(alpha: .6),
+              color: widget.colors.onSurface.withValues(alpha: .6),
             ),
             const SizedBox(width: 6),
             Text(
               '$exchanges ${exchanges == 1 ? 'exchange' : 'exchanges'}',
               style: TextStyle(
                 fontSize: 13,
-                color: colors.onSurface.withValues(alpha: .7),
+                color: widget.colors.onSurface.withValues(alpha: .7),
               ),
             ),
             const SizedBox(width: 16),
             Icon(
               Icons.timer_outlined,
               size: 16,
-              color: colors.onSurface.withValues(alpha: .6),
+              color: widget.colors.onSurface.withValues(alpha: .6),
             ),
             const SizedBox(width: 6),
             Text(
               _formatDuration(duration),
               style: TextStyle(
                 fontSize: 13,
-                color: colors.onSurface.withValues(alpha: .7),
+                color: widget.colors.onSurface.withValues(alpha: .7),
+                fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
           ],
         ),
       ),
+    );
+  }
+}
+
+/// End-of-session summary dialog with optional rating.
+class VoiceSessionSummary extends StatefulWidget {
+  const VoiceSessionSummary({
+    super.key,
+    required this.duration,
+    required this.exchanges,
+  });
+  final Duration duration;
+  final int exchanges;
+
+  @override
+  State<VoiceSessionSummary> createState() => _VoiceSessionSummaryState();
+}
+
+class _VoiceSessionSummaryState extends State<VoiceSessionSummary> {
+  int? _rating;
+
+  String _formatDuration(Duration d) {
+    final minutes = d.inMinutes;
+    final seconds = d.inSeconds % 60;
+    if (minutes == 0) return '$seconds seconds';
+    if (seconds == 0) return '$minutes ${minutes == 1 ? 'minute' : 'minutes'}';
+    return '$minutes:${seconds.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return AlertDialog(
+      title: const Text('Voice session ended'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.timer_outlined, size: 20, color: colors.onSurfaceVariant),
+              const SizedBox(width: 8),
+              Text(_formatDuration(widget.duration)),
+              const SizedBox(width: 24),
+              Icon(Icons.chat_outlined, size: 20, color: colors.onSurfaceVariant),
+              const SizedBox(width: 8),
+              Text('${widget.exchanges} ${widget.exchanges == 1 ? 'exchange' : 'exchanges'}'),
+            ],
+          ),
+          const SizedBox(height: 20),
+          Text(
+            'How was this session?',
+            style: TextStyle(
+              fontSize: 14,
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              for (var i = 1; i <= 5; i++)
+                IconButton(
+                  icon: Icon(
+                    i <= (_rating ?? 0) ? Icons.star_rounded : Icons.star_outline_rounded,
+                    color: i <= (_rating ?? 0) ? Colors.amber : colors.outlineVariant,
+                    size: 32,
+                  ),
+                  onPressed: () => setState(() => _rating = _rating == i ? null : i),
+                ),
+            ],
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, _rating),
+          child: Text(_rating == null ? 'Skip' : 'Done'),
+        ),
+      ],
     );
   }
 }
