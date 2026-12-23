@@ -13,46 +13,46 @@ Future<void> main() async {
   runApp(const OakaiApp());
 }
 
+ThemeData oakaiTheme(Brightness brightness) {
+  final dark = brightness == Brightness.dark;
+  final ink = dark ? Colors.white : Colors.black;
+  final paper = dark ? Colors.black : Colors.white;
+  return ThemeData(
+    colorScheme: ColorScheme.fromSeed(
+      brightness: brightness,
+      seedColor: ink,
+      primary: ink,
+      onPrimary: paper,
+      surface: paper,
+      onSurface: ink,
+      surfaceContainerLowest: dark ? const Color(0xff191919) : Colors.white,
+      surfaceContainerLow: dark
+          ? const Color(0xff151515)
+          : const Color(0xfff9f9f9),
+      surfaceContainer: dark
+          ? const Color(0xff2f2f2f)
+          : const Color(0xfff3f3f3),
+      surfaceContainerHigh: dark
+          ? const Color(0xff333333)
+          : const Color(0xffefefef),
+      surfaceContainerHighest: dark
+          ? const Color(0xff393939)
+          : const Color(0xffeaeaea),
+      onSurfaceVariant: dark
+          ? const Color(0xffc0c0c0)
+          : const Color(0xff505050),
+      outlineVariant: dark
+          ? const Color(0xff414141)
+          : const Color(0xffdedede),
+      surfaceTint: Colors.transparent,
+    ),
+    scaffoldBackgroundColor: paper,
+    visualDensity: VisualDensity.standard,
+  );
+}
+
 class OakaiApp extends StatelessWidget {
   const OakaiApp({super.key});
-
-  ThemeData _theme(Brightness brightness) {
-    final dark = brightness == Brightness.dark;
-    final ink = dark ? Colors.white : Colors.black;
-    final paper = dark ? Colors.black : Colors.white;
-    return ThemeData(
-      colorScheme: ColorScheme.fromSeed(
-        brightness: brightness,
-        seedColor: ink,
-        primary: ink,
-        onPrimary: paper,
-        surface: paper,
-        onSurface: ink,
-        surfaceContainerLowest: dark ? const Color(0xff191919) : Colors.white,
-        surfaceContainerLow: dark
-            ? const Color(0xff151515)
-            : const Color(0xfff9f9f9),
-        surfaceContainer: dark
-            ? const Color(0xff2f2f2f)
-            : const Color(0xfff3f3f3),
-        surfaceContainerHigh: dark
-            ? const Color(0xff333333)
-            : const Color(0xffefefef),
-        surfaceContainerHighest: dark
-            ? const Color(0xff393939)
-            : const Color(0xffeaeaea),
-        onSurfaceVariant: dark
-            ? const Color(0xffc0c0c0)
-            : const Color(0xff505050),
-        outlineVariant: dark
-            ? const Color(0xff414141)
-            : const Color(0xffdedede),
-        surfaceTint: Colors.transparent,
-      ),
-      scaffoldBackgroundColor: paper,
-      visualDensity: VisualDensity.standard,
-    );
-  }
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<ThemeMode>(
@@ -61,8 +61,8 @@ class OakaiApp extends StatelessWidget {
       themeMode: mode,
       title: 'Oakai',
       debugShowCheckedModeBanner: false,
-      theme: _theme(Brightness.light),
-      darkTheme: _theme(Brightness.dark),
+      theme: oakaiTheme(Brightness.light),
+      darkTheme: oakaiTheme(Brightness.dark),
       home: const _Session(),
     ),
   );

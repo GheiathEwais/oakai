@@ -8,9 +8,17 @@ import 'document.dart';
 import 'model_library.dart';
 import 'voice.dart';
 
+/// AI setup is one hub with a page per topic, so each stays short.
+enum AiArea { home, cloud, local, tools, agents }
+
 class AiSettings extends StatefulWidget {
-  const AiSettings({super.key, required this.session});
+  const AiSettings({
+    super.key,
+    required this.session,
+    this.area = AiArea.home,
+  });
   final Session session;
+  final AiArea area;
 
   @override
   State<AiSettings> createState() => _AiSettingsState();
@@ -19,57 +27,7 @@ class AiSettings extends StatefulWidget {
 class _AiSettingsState extends _SettingsState<AiSettings> {
   Session get controller => widget.session;
 
-  Future<void> _direct() async {
-    final existing = controller.device.map((c) => c['id']).toSet();
-    final saved = await _open(
-      context,
-      _ConnectionEditor(controller: controller, type: 'lmstudio'),
-    );
-    if (!mounted || saved != true) return;
-    final added = controller.device
-        .where((c) => !existing.contains(c['id']))
-        .firstOrNull;
-    if (added != null) _openModels(added['id']);
-  }
-
-  Future<void> _addConnection() async {
-    final type = await _choose<String>(
-      context,
-      title: 'Add connection',
-      options: const [
-        _Option(
-          'lmstudio',
-          'LM Studio',
-          'Connect directly to your server',
-          Icons.desktop_windows_outlined,
-        ),
-        _Option(
-          'bedrock',
-          'Amazon Bedrock',
-          'Use your AWS account',
-          Icons.cloud_outlined,
-        ),
-        _Option(
-          'openai',
-          'OpenAI',
-          'Connect with an API key',
-          Icons.cloud_outlined,
-        ),
-        _Option(
-          'anthropic',
-          'Anthropic',
-          'Connect with an API key',
-          Icons.cloud_outlined,
-        ),
-        _Option(
-          'gemini',
-          'Gemini',
-          'Connect with an API key',
-          Icons.cloud_outlined,
-        ),
-      ],
-    );
-    if (!mounted || type == null) return;
+  Future<void> _add(String type) async {
     final existing = controller.connections.map((c) => c['id']).toSet();
     final saved = await _open(
       context,
@@ -90,12 +48,15 @@ class _AiSettingsState extends _SettingsState<AiSettings> {
     final id = await _choose<String>(
       context,
       title: 'Default for new chats',
-      selected: controller.defaultId,
+      selected: controller.effectiveDefault,
       options: _modelOptions(controller.choices),
     );
-    if (mounted && id != null && id != controller.defaultId) {
-      await run(() => controller.preferences(defaultChoice: id));
-    }
+    if (!mounted || id == null || id == controller.effectiveDefault) return;
+    await run(
+      () => controller.deviceDefault != null
+          ? controller.useOnDevice(id)
+          : controller.preferences(defaultChoice: id),
+    );
   }
 
   /// Models the gateway picks per task from each provider's live catalog.
@@ -106,13 +67,13 @@ class _AiSettingsState extends _SettingsState<AiSettings> {
         .where((c) => c['type'] == 'openai' || c['type'] == 'gemini')
         .toList();
 
-    String describe(String kind, {bool ready = true}) {
+    String describe(String kind) {
       final t = controller.tool(kind);
       if (t == null) return 'Not available';
       final override = controller.toolOverrides[kind] as String?;
       final base = '${t.model} \u00b7 ${t.connection["name"]}';
       final suffix = override != null ? ' (Override)' : '';
-      return ready ? '$base$suffix' : '$base \u00b7 Oakai support in progress$suffix';
+      return '$base$suffix';
     }
 
     Future<void> pickOverride(String kind, String title) async {
@@ -170,7 +131,6 @@ class _AiSettingsState extends _SettingsState<AiSettings> {
         ? controller.voiceName!
         : voices.firstOrNull;
     return _Section(
-      title: 'Tools',
       note: 'Tools use the same provider as your chat by default. Tap to always use a specific connection instead. Only OpenAI and Gemini have image and speech APIs; Anthropic and Bedrock are chat only.',
       children: [
         _Row(
@@ -230,7 +190,6 @@ class _AiSettingsState extends _SettingsState<AiSettings> {
           value: controller.autoReadResponses,
           onChanged: (value) => controller.setVoice(autoRead: value),
         ),
-        if (controller.naturalVoice || controller.autoReadResponses)
           _Row(
             title: 'Speech speed',
             icon: Icons.speed_rounded,
@@ -326,169 +285,244 @@ class _AiSettingsState extends _SettingsState<AiSettings> {
               );
               if (picked != null) {
                 await controller.setVoice(
-                  deviceName: picked.name.isEmpty ? null : picked.name,
-                  deviceLocale: picked.locale.isEmpty ? null : picked.locale,
+                  deviceName: picked.name,
+                  deviceLocale: picked.locale,
                 );
               }
             },
           ),
+      ],
+    );
+  }
+
+  Widget _watch(List<Widget> Function(BuildContext) children, String title) =>
+      ListenableBuilder(
+        listenable: controller,
+        builder: (context, _) =>
+            _Page(title: title, busy: busy, children: children(context)),
+      );
+
+  @override
+  Widget build(BuildContext context) => switch (widget.area) {
+    AiArea.home => _watch(_home, 'AI setup'),
+    AiArea.cloud => _watch(_cloud, 'Cloud providers'),
+    AiArea.local => _watch(_local, 'Local models'),
+    AiArea.tools => _watch((c) => [_tools(c)], 'Voice and images'),
+    AiArea.agents => _watch((_) => [_agents()], 'Agents'),
+  };
+
+  void _go(AiArea area) =>
+      _open(context, AiSettings(session: controller, area: area));
+
+  List<Data> _of(String type) =>
+      controller.connections.where((c) => c['type'] == type).toList();
+
+  List<Widget> _home(BuildContext context) {
+    final cloud = controller.connections
+        .where((c) => c['type'] != 'lmstudio')
+        .length;
+    final servers = _of('lmstudio').length;
+    final choices = controller.choices;
+    final current = choices
+        .where((c) => c.id == controller.effectiveDefault)
+        .firstOrNull;
+    return [
+      _Section(
+        title: 'Default model',
+        note: 'New chats start with this model. Switch any time from the top of a chat.',
+        children: [
+          _Row(
+            title: current?.label ?? 'Choose a model',
+            icon: Icons.layers_outlined,
+            detail:
+                current?.provider ??
+                (choices.isEmpty ? 'Add a provider below first' : null),
+            trailing: const Icon(Icons.unfold_more_rounded),
+            onTap: choices.isEmpty ? null : _chooseDefault,
+          ),
+          if (controller.deviceDefault != null)
+            _Row(
+              title: 'Use my account default instead',
+              detail: 'This device has its own default',
+              icon: Icons.devices_outlined,
+              onTap: () => run(() => controller.useOnDevice(null)),
+            ),
+        ],
+      ),
+      _Section(
+        title: 'Model providers',
+        children: [
+          _Row(
+            title: 'Cloud providers',
+            detail: cloud == 0
+                ? 'OpenAI, Anthropic, Gemini, Amazon Bedrock'
+                : '$cloud connected',
+            icon: Icons.cloud_outlined,
+            onTap: () => _go(AiArea.cloud),
+          ),
+          _Row(
+            title: 'Local models',
+            detail: servers == 0 && controller.installed.isEmpty
+                ? 'LM Studio and Hugging Face'
+                : [
+                    if (servers > 0) 'LM Studio connected',
+                    if (controller.installed.isNotEmpty)
+                      '${controller.installed.length} on this device',
+                  ].join(' · '),
+            icon: Icons.memory_rounded,
+            onTap: () => _go(AiArea.local),
+          ),
+        ],
+      ),
+      _Section(
+        title: 'Features',
+        children: [
+          _Row(
+            title: 'Voice and images',
+            detail: 'Voices, speed, read aloud, image creation',
+            icon: Icons.graphic_eq_rounded,
+            onTap: () => _go(AiArea.tools),
+          ),
+          _Row(
+            title: 'Agents',
+            detail: controller.agents.isEmpty
+                ? 'Reusable instructions and files'
+                : '${controller.agents.length} saved',
+            icon: Icons.smart_toy_outlined,
+            onTap: () => _go(AiArea.agents),
+          ),
+        ],
+      ),
+    ];
+  }
+
+  Widget _connected(String type) {
+    final list = _of(type);
+    return _Section(
+      title: _provider(type),
+      children: [
+        for (final c in list)
+          _Row(
+            title: c['name'],
+            detail: [
+              '${(c['models'] as List).cast<Data>().where((m) => controller.isEnabled(c, m)).length} models in chat',
+              if (type == 'bedrock' && c['region'] != null) c['region'],
+              if (c['managed'] == true) 'Via PC gateway',
+            ].join(' · '),
+            icon: Icons.check_circle_outline_rounded,
+            onTap: () => _openModels(c['id']),
+          ),
         _Row(
-          title: 'Live voice',
-          icon: Icons.graphic_eq_rounded,
-          detail: describe('live', ready: false),
-        ),
-        _Row(
-          title: 'Video',
-          icon: Icons.movie_outlined,
-          detail: describe('video', ready: false),
+          title: list.isEmpty
+              ? 'Connect ${_provider(type)}'
+              : 'Add another account',
+          detail: list.isEmpty
+              ? type == 'bedrock'
+                    ? 'Models from many companies through AWS'
+                    : 'Uses your API key'
+              : null,
+          icon: Icons.add_rounded,
+          onTap: () => _add(type),
         ),
       ],
     );
   }
 
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: controller,
-    builder: (context, _) {
-      final connections = controller.connections;
-      final choices = controller.choices;
-      final current = choices
-          .where((c) => c.id == controller.defaultId)
-          .firstOrNull;
-      final canCreate = controller.models.isNotEmpty;
-      return _Page(
-        title: 'AI settings',
-        busy: busy,
+  List<Widget> _cloud(BuildContext context) => [
+    for (final type in const ['bedrock', 'openai', 'anthropic', 'gemini'])
+      _connected(type),
+    _Section(
+      note: controller.gatewayError ?? 'Connections sync across your devices.',
+      children: [
+        _Row(
+          title: controller.gatewayError == null
+              ? 'Sync connections'
+              : 'Reconnect to the Oakai server',
+          icon: Icons.refresh_rounded,
+          onTap: () => run(controller.reload, success: 'Connections synced.'),
+        ),
+      ],
+    ),
+  ];
+
+  List<Widget> _local(BuildContext context) {
+    final waiting = controller.localChats.length;
+    return [
+      _connected('lmstudio'),
+      _Section(
+        title: 'Hugging Face',
+        note: 'Download a GGUF model and run it on this device without a server.',
         children: [
-          _Section(
-            title: 'Connections',
-            note:
-                controller.gatewayError ??
-                (connections.isEmpty
-                    ? 'Connect your LM Studio server or a cloud provider to choose your first model.'
-                    : 'Open a connection to refresh its models or choose which ones appear in chat.'),
-            children: [
-              if (controller.device.isEmpty)
-                _Row(
-                  title: 'Connect LM Studio directly',
-                  detail: 'Same Wi-Fi · No PC gateway required',
-                  icon: Icons.wifi_rounded,
-                  onTap: _direct,
-                ),
-              for (final connection in connections)
-                _Row(
-                  title: connection['name'],
-                  detail: _connectionInfo(connection),
-                  icon: _icon(connection['type']),
-                  onTap: () => _openModels(connection['id']),
-                ),
-              _Row(
-                title: 'Add connection',
-                icon: Icons.add_rounded,
-                onTap: _addConnection,
-              ),
-              _Row(
-                title: controller.gatewayError == null
-                    ? 'Sync connections'
-                    : 'Reconnect PC gateway',
-                icon: Icons.refresh_rounded,
-                onTap: () =>
-                    run(controller.reload, success: 'Connections synced.'),
-              ),
-            ],
+          _Row(
+            title: 'Browse and download models',
+            detail: controller.installed.isEmpty
+                ? 'None installed'
+                : '${controller.installed.length} installed',
+            icon: Icons.download_outlined,
+            onTap: () => _open(context, ModelLibrary(session: controller)),
           ),
-          if (connections.isNotEmpty) _tools(context),
-          _Section(
-            title: 'On this device',
-            children: [
-              _Row(
-                title: 'Local models',
-                icon: Icons.download_outlined,
-                detail: controller.installed.isEmpty
-                    ? 'Browse Hugging Face or import GGUF'
-                    : '${controller.installed.length} installed',
-                onTap: () => _open(context, ModelLibrary(session: controller)),
-              ),
-            ],
+        ],
+      ),
+      _Section(
+        title: 'Chat history',
+        note: 'Local-model chats save to your account like other chats. The model still runs locally. Photos stay on this device.',
+        children: [
+          _Switch(
+            title: 'Keep new local chats on this device only',
+            value: controller.deviceOnlyChats,
+            onChanged: controller.setDeviceOnlyChats,
           ),
-          if (choices.isNotEmpty)
-            _Section(
-              title: 'New chats',
-              children: [
-                if (controller.deviceDefault != null)
-                  _Row(
-                    title: 'Use account default on this device',
-                    detail:
-                        'Remove the device override for ${choices.where((m) => m.id == controller.deviceDefault).firstOrNull?.label ?? 'the unavailable model'}',
-                    icon: Icons.devices,
-                    onTap: () => run(() => controller.useOnDevice(null)),
-                  ),
-                _Row(
-                  title: 'Account default model or agent',
-                  icon: Icons.layers_outlined,
-                  detail: current == null
-                      ? 'Choose a default'
-                      : '${current.label} · ${current.provider}',
-                  trailing: const Icon(Icons.unfold_more_rounded),
-                  onTap: _chooseDefault,
-                ),
-              ],
-            ),
-          if (canCreate ||
-              connections.isNotEmpty ||
-              controller.agents.isNotEmpty)
-            _Section(
-              title: 'Agents',
-              note: canCreate
-                  ? 'Give an agent a model, instructions and reference files for a recurring task.'
-                  : 'Enable a model in a connection to create an agent.',
-              children: [
-                for (final agent in controller.agents)
-                  _Row(
-                    title: agent['name'],
-                    icon: Icons.auto_awesome_outlined,
-                    detail:
-                        controller.models
-                            .where((m) => m.id == agent["choice"])
-                            .firstOrNull
-                            ?.label ??
-                        'Choose an available model',
-                    onTap: () => _open(
-                      context,
-                      _AgentEditor(controller: controller, agent: agent),
-                    ),
-                  ),
-                if (canCreate)
-                  _Row(
-                    title: 'Create agent',
-                    icon: Icons.add_rounded,
-                    onTap: () =>
-                        _open(context, _AgentEditor(controller: controller)),
-                  ),
-              ],
+          if (waiting > 0)
+            _Row(
+              title: 'Save $waiting device-only ${waiting == 1 ? 'chat' : 'chats'} to my account',
+              icon: Icons.cloud_upload_outlined,
+              onTap: () => run(
+                () async => controller.uploadDeviceChats(),
+                success: 'Chats saved to your account.',
+              ),
             ),
         ],
-      );
-    },
-  );
+      ),
+    ];
+  }
+
+  Widget _agents() {
+    final canCreate = controller.models.isNotEmpty;
+    return _Section(
+      note: canCreate
+          ? 'Give an agent a model, instructions and reference files for a recurring task.'
+          : 'Connect a provider and enable a model to create an agent.',
+      children: [
+        for (final agent in controller.agents)
+          _Row(
+            title: agent['name'],
+            icon: Icons.smart_toy_outlined,
+            detail:
+                controller.models
+                    .where((m) => m.id == agent['choice'])
+                    .firstOrNull
+                    ?.label ??
+                'Choose an available model',
+            onTap: () => _open(
+              context,
+              _AgentEditor(controller: controller, agent: agent),
+            ),
+          ),
+        _Row(
+          title: 'Create agent',
+          icon: Icons.add_rounded,
+          onTap: canCreate
+              ? () => _open(context, _AgentEditor(controller: controller))
+              : null,
+        ),
+      ],
+    );
+  }
 }
 
 String _provider(String type) => providers[type] ?? type;
 IconData _icon(String type) =>
     type == 'lmstudio' ? Icons.desktop_windows_outlined : Icons.cloud_outlined;
-
-String _connectionInfo(Data connection) {
-  final place = connection['type'] == 'bedrock'
-      ? connection['region']
-      : Uri.tryParse(connection['baseUrl'] ?? '')?.authority;
-  return [
-    _provider(connection['type']),
-    if (place != null && place.isNotEmpty) place,
-    if (connection['managed'] == true) 'Via PC gateway',
-    if (connection['managed'] != true && connection['type'] == 'lmstudio')
-      'Direct',
-  ].join(' · ');
-}
 
 class _ConnectionEditor extends StatefulWidget {
   const _ConnectionEditor({
@@ -739,7 +773,7 @@ class _ConnectionModelsState extends _SettingsState<_ConnectionModels> {
                     title: controller.deviceDefault == m.id
                         ? 'Using ${m.label} on this device'
                         : 'Use ${m.label} on this device',
-                    detail: 'For new chats · Device-only history by default',
+                    detail: 'For new chats',
                     icon: controller.deviceDefault == m.id
                         ? Icons.check_circle_outline
                         : Icons.chat_bubble_outline,

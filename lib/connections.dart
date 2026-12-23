@@ -15,8 +15,9 @@ const providers = {
 };
 
 class OakError implements Exception {
-  const OakError(this.message);
+  const OakError(this.message, {this.code});
   final String message;
+  final String? code;
   @override
   String toString() => message;
 }
@@ -69,7 +70,7 @@ Never fail(Object? code) => throw OakError(switch (code) {
   'BAD_REQUEST' || 'BEDROCK_INPUT' => 'The model did not accept this request.',
   _ =>
     'Couldn’t finish the request. Check the provider settings and try again.',
-});
+}, code: code?.toString());
 
 String messageWithFiles(Data message) => [
   if (message['generated'] == 'image')
@@ -91,10 +92,14 @@ class Choice {
     this.provider,
     this.isLocal, {
     this.agent,
+    this.vision,
   });
   final String connection, model, label, provider;
   final bool isLocal;
   final Data? agent;
+
+  /// False when the provider reports no image input; null when unknown.
+  final bool? vision;
   String get id => agent == null
       ? '$connection/$model'
       : 'agent/${agent!['id']}/$connection/$model';
@@ -290,6 +295,32 @@ class Gateway {
     );
   }
 
+  /// LM Studio explains rejections in the body, so show its words. Only an
+  /// error about images means the model can't see.
+  static Never lmRejected(int status, String body, {required bool pictures}) {
+    String? detail;
+    try {
+      final error = (jsonDecode(body) as Map)['error'];
+      final text = error is Map ? error['message'] : error;
+      if (text is String && text.trim().isNotEmpty) detail = text.trim();
+    } catch (_) {
+      // Not JSON; fall back to the status code.
+    }
+    if (pictures &&
+        detail != null &&
+        RegExp(
+          r'(does not|doesn.t|not) support.*(image|vision)|(image|vision).*(not supported|unsupported)|mmproj',
+          caseSensitive: false,
+          dotAll: true,
+        ).hasMatch(detail)) {
+      fail('NO_VISION');
+    }
+    if (detail == null || status == 401 || status == 403) _lmFailure(status);
+    throw OakError(
+      'LM Studio: ${String.fromCharCodes(detail.runes.take(300))}',
+    );
+  }
+
   static const _network = OakError(
     kIsWeb
         ? 'Cannot reach LM Studio. Check the LAN address, browser network access and CORS in LM Studio.'
@@ -459,10 +490,11 @@ class Gateway {
       final res = await client.send(req).timeout(const Duration(seconds: 150));
       if (res.statusCode != 200) {
         if (local != null) {
-          if (pictures && (res.statusCode == 400 || res.statusCode == 422)) {
-            fail('NO_VISION');
-          }
-          _lmFailure(res.statusCode);
+          lmRejected(
+            res.statusCode,
+            await res.stream.bytesToString(),
+            pictures: pictures,
+          );
         }
         fail(jsonDecode(await res.stream.bytesToString())['error']);
       }
@@ -477,10 +509,13 @@ class Gateway {
           final data = line.substring(5).trim();
           if (data == '[DONE]') return;
           final msg = jsonDecode(data);
-          if (msg['error'] != null) fail('LM_UNAVAILABLE');
+          if (msg['error'] != null) lmRejected(200, data, pictures: pictures);
           final choices = msg['choices'] as List?;
           if (choices == null || choices.isEmpty) continue;
-          final piece = choices.first['delta']?['content'];
+          final delta = choices.first['delta'];
+          final thought = delta?['reasoning_content'] ?? delta?['reasoning'];
+          if (thought is String) yield {'thinking': thought};
+          final piece = delta?['content'];
           if (piece is String) yield {'text': piece};
         } else {
           final msg = jsonDecode(line);

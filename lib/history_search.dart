@@ -1,5 +1,4 @@
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
-import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'session.dart';
@@ -1034,7 +1033,7 @@ class _HistorySearchState extends State<HistorySearch> {
               decoration: InputDecoration(
                 hintText: widget.library ? 'Search documents' : 'Search',
                 hintStyle: TextStyle(
-                  color: colors.onSurface.withValues(alpha: .45),
+                  color: colors.onSurfaceVariant,
                 ),
                 border: InputBorder.none,
                 prefixIcon: Icon(

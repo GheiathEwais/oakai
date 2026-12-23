@@ -105,6 +105,35 @@ class Session extends ChangeNotifier {
   Data enabled = {};
   bool loading = true, sending = false, _disposed = false, _cancelled = false;
   bool _vaultReady = false;
+
+  /// Keeps new local-model chats out of the account's synced history.
+  bool deviceOnlyChats = false;
+  Future<void> setDeviceOnlyChats(bool value) async {
+    final previous = deviceOnlyChats;
+    deviceOnlyChats = value;
+    update();
+    try {
+      await saveLocal();
+    } catch (e) {
+      deviceOnlyChats = previous;
+      problem(e);
+    }
+  }
+
+  /// Moves every device-only chat into the synced history.
+  Future<int> uploadDeviceChats() async {
+    var moved = 0;
+    for (final chat in List<Data>.of(localChats)) {
+      await _save({...chat, 'local': false});
+      await saveLocal(
+        history: localChats.where((x) => x['id'] != chat['id']).toList(),
+      );
+      moved++;
+    }
+    update();
+    return moved;
+  }
+
   bool temporary = false;
   bool _branching = false;
   String? _aboutYou, _responseStyle;
@@ -166,18 +195,17 @@ class Session extends ChangeNotifier {
         _ => '',
       });
     }
-    if (_emoji != 2) {
-      traits.add(switch (_emoji) {
-        1 => 'never use emojis',
-        3 => 'use occasional emojis where appropriate',
-        4 => 'use emojis frequently',
-        5 => 'use lots of emojis',
-        _ => '',
-      });
-    }
-    final filtered = traits.where((t) => t.isNotEmpty).toList();
-    if (filtered.isEmpty) return '';
-    return 'Communication style: Be ${filtered.join(', ')}.';
+    final emoji = switch (_emoji) {
+      1 => 'Never use emojis.',
+      3 => 'Use an occasional emoji where it fits.',
+      4 => 'Use emojis frequently.',
+      5 => 'Use lots of emojis.',
+      _ => '',
+    };
+    return [
+      if (traits.isNotEmpty) 'Communication style: be ${traits.join(', ')}.',
+      if (emoji.isNotEmpty) emoji,
+    ].join(' ');
   }
 
   String get storageKey => 'oakai-${user.uid}';
@@ -190,7 +218,9 @@ class Session extends ChangeNotifier {
   Data? get current => chats.where((c) => c['id'] == currentId).firstOrNull;
   bool get localOnly {
     final chat = current;
-    return chat == null ? selected?.isLocal == true : chat['local'] == true;
+    return chat == null
+        ? deviceOnlyChats && selected?.isLocal == true
+        : chat['local'] == true;
   }
 
   // Old installs used a device file identifier for local model choices.
@@ -220,6 +250,7 @@ class Session extends ChangeNotifier {
         ),
         'On this device',
         true,
+        vision: false,
       ),
     for (final c in connections)
       for (final m in (c['models'] as List).cast<Data>())
@@ -230,8 +261,14 @@ class Session extends ChangeNotifier {
             m['name'],
             c['name'],
             c['type'] == 'lmstudio',
+            vision: m['vision'] as bool?,
           ),
   ];
+
+  /// Models that rejected a picture although the catalog didn't rule it out.
+  final _blind = <String>{};
+  bool canSee(Choice c) =>
+      c.vision != false && !_blind.contains('${c.connection}/${c.model}');
   List<Choice> get choices {
     final list = models;
     final added = <Choice>[];
@@ -246,6 +283,7 @@ class Session extends ChangeNotifier {
             m.provider,
             m.isLocal,
             agent: a,
+            vision: m.vision,
           ),
         );
       }
@@ -344,6 +382,7 @@ class Session extends ChangeNotifier {
         notes = List<Data>.from(obj['notes'] ?? []);
         folders = List<Data>.from(obj['folders'] ?? []);
         libraryGridView = obj['libraryGridView'] ?? true;
+        deviceOnlyChats = obj['deviceOnlyChats'] == true;
       }
       _vaultReady = true;
     } catch (_) {
@@ -422,6 +461,7 @@ class Session extends ChangeNotifier {
         'deviceVoiceName': ?deviceVoiceName,
         'deviceVoiceLocale': ?deviceVoiceLocale,
         'autoReadResponses': autoReadResponses,
+        'deviceOnlyChats': deviceOnlyChats,
         'speechSpeed': speechSpeed,
       }),
     );
@@ -578,7 +618,10 @@ class Session extends ChangeNotifier {
     selectedId = chat['choice'];
     turns = List<Data>.from(chat['messages']);
     currentProjectId = chat['projectId'] as String?;
-    if (currentProjectId != null) _loadProjectInstructions(currentProjectId!);
+    _projectInstructions = null;
+    _projectLoad = currentProjectId == null
+        ? null
+        : _loadProjectInstructions(currentProjectId!);
     clear();
   }
 
@@ -592,13 +635,21 @@ class Session extends ChangeNotifier {
     update();
   }
 
+  Future<void>? _projectLoad;
   Future<void> _loadProjectInstructions(String projectId) async {
+    String? text;
     try {
-      final doc = await home.collection('projects').doc(projectId).get();
-      _projectInstructions = doc.data()?['instructions'] as String?;
+      final doc = await home
+          .collection('projects')
+          .doc(projectId)
+          .get()
+          .timeout(const Duration(seconds: 10));
+      text = doc.data()?['instructions'] as String?;
     } catch (_) {
-      _projectInstructions = null;
+      // Chat still works without the project's instructions.
     }
+    // Another chat may have opened while this loaded.
+    if (currentProjectId == projectId) _projectInstructions = text;
   }
 
   Future<void> branch(int index) async {
@@ -623,8 +674,7 @@ class Session extends ChangeNotifier {
       'choice': model.id,
       'updated': DateTime.now().millisecondsSinceEpoch,
       'pinned': false, 'archived': false,
-      // A new local branch needs its own opt-in, even if its parent was synced.
-      'local': model.isLocal || source['local'] == true,
+      'local': source['local'] == true,
       if (currentProjectId != null) 'projectId': currentProjectId,
     };
     try {
@@ -754,8 +804,11 @@ class Session extends ChangeNotifier {
     final wasAutoRead = autoReadResponses, wasSpeed = speechSpeed;
     naturalVoice = natural ?? naturalVoice;
     voiceName = name ?? voiceName;
-    deviceVoiceName = deviceName ?? deviceVoiceName;
-    deviceVoiceLocale = deviceLocale ?? deviceVoiceLocale;
+    // An empty name returns to the system default voice.
+    if (deviceName != null) {
+      deviceVoiceName = deviceName.isEmpty ? null : deviceName;
+      deviceVoiceLocale = deviceName.isEmpty ? null : deviceLocale;
+    }
     autoReadResponses = autoRead ?? autoReadResponses;
     speechSpeed = speed ?? speechSpeed;
     update();
@@ -946,7 +999,9 @@ class Session extends ChangeNotifier {
     return bytes;
   }
 
-  Future<void> send(
+  /// Returns false when the message was not kept, so the caller can put it
+  /// back in the composer.
+  Future<bool> send(
     String text, {
     int? retryFrom,
     List<Data> files = const [],
@@ -954,7 +1009,7 @@ class Session extends ChangeNotifier {
   }) async {
     final active = selected;
     text = text.trim();
-    if (text.isEmpty || sending || _preparing || active == null) return;
+    if (text.isEmpty || sending || _preparing || active == null) return false;
     final previous = turns;
     final next = <Data>[
       ...turns.take(retryFrom ?? turns.length),
@@ -977,14 +1032,14 @@ class Session extends ChangeNotifier {
       problem(
         const OakError('Install the original GGUF file to continue this chat.'),
       );
-      return;
+      return false;
     }
     if (active.isLocal &&
         !onDevice &&
         local == null &&
         active.connection != 'owner-lm') {
       problem(const OakError('Reconnect this device to the original model.'));
-      return;
+      return false;
     }
     if (onDevice && pictures.isNotEmpty) {
       problem(
@@ -992,7 +1047,12 @@ class Session extends ChangeNotifier {
           'On-device models can’t read images. Choose a cloud or LM Studio model with vision.',
         ),
       );
-      return;
+      return false;
+    }
+    if (pictures.isNotEmpty && !canSee(active)) {
+      error = '${active.label} can’t read images. Remove the photo, or choose a model with vision.';
+      update();
+      return false;
     }
     final context = [
       for (final m in next)
@@ -1001,7 +1061,19 @@ class Session extends ChangeNotifier {
     // Attach picture bytes newest first up to the gateway limit; older ones
     // and pictures attached on another device are omitted from the request.
     var bytes = 0;
-    if (!onDevice) {
+    void withoutPictures() {
+      for (final (i, m) in next.indexed) {
+        if ((m['images'] as List?)?.isNotEmpty != true) continue;
+        context[i]
+          ..remove('images')
+          ..['text'] =
+              '[A photo was attached here. You can’t view images.]\n${messageWithFiles(m)}';
+      }
+    }
+
+    if (!canSee(active)) {
+      withoutPictures();
+    } else {
       // Reading pictures awaits; block a second send until this one starts.
       _preparing = true;
       try {
@@ -1013,7 +1085,7 @@ class Session extends ChangeNotifier {
     if (bytes > 9000000) {
       error = 'These pictures are too large together. Start a new chat.';
       update();
-      return;
+      return false;
     }
     if (next.length > 79 ||
         utf8.encode(text).length > 48000 ||
@@ -1036,7 +1108,7 @@ class Session extends ChangeNotifier {
                 319900)) {
       error = 'Start a new conversation or send a shorter message.';
       update();
-      return;
+      return false;
     }
     _cancelled = false;
     sending = true;
@@ -1063,13 +1135,21 @@ class Session extends ChangeNotifier {
       'model': active.label,
       'text': '',
     };
+    var rejected = false;
     try {
       if (!temporary && retryFrom == null) {
-        await _save({...chat, 'messages': turns});
+        final saved = _save({...chat, 'messages': turns});
+        if (active.isLocal) {
+          // Local models work offline; Firestore queues the write meanwhile.
+          unawaited(saved.catchError((_) {}));
+        } else {
+          await saved;
+        }
       }
-      if (_cancelled || _disposed) return;
+      if (_cancelled || _disposed) return true;
       turns = [...turns, reply];
       update();
+      await _projectLoad;
       if (onDevice) {
         // Local GGUF models don't support thinking - yields plain strings
         await for (final delta in gguf.generate(file!['id'], context, _fullInstructions(active))) {
@@ -1080,13 +1160,33 @@ class Session extends ChangeNotifier {
       } else {
         // Gateway yields {text: ...} or {thinking: ...}
         final instructions = _fullInstructions(active);
-        await for (final chunk in gateway.generate(active, context, local, instructions: instructions)) {
-          if (_cancelled || _disposed) break;
-          if (chunk['text'] != null) reply['text'] += chunk['text'];
-          if (chunk['thinking'] != null) {
-            reply['thinking'] = (reply['thinking'] ?? '') + chunk['thinking'];
+        Future<void> stream() async {
+          await for (final chunk in gateway.generate(
+            active,
+            context,
+            local,
+            instructions: instructions,
+          )) {
+            if (_cancelled || _disposed) break;
+            if (chunk['text'] != null) reply['text'] += chunk['text'];
+            if (chunk['thinking'] != null) {
+              reply['thinking'] = (reply['thinking'] ?? '') + chunk['thinking'];
+            }
+            update();
           }
-          update();
+        }
+
+        try {
+          await stream();
+        } on OakError catch (e) {
+          if (e.code != 'NO_VISION' || _cancelled) rethrow;
+          _blind.add('${active.connection}/${active.model}');
+          rejected = pictures.isNotEmpty;
+          if (rejected || reply['text'] != '') rethrow;
+          // Only an earlier photo is at fault: answer without it rather than
+          // failing every later message in this chat.
+          withoutPictures();
+          await stream();
         }
       }
       if (reply['text'] == '' && !_cancelled) fail('NO_TEXT');
@@ -1096,11 +1196,16 @@ class Session extends ChangeNotifier {
       if (retryFrom != null &&
           (_cancelled || error != null || reply['text'] == '')) {
         turns = previous;
+      } else if (rejected) {
+        await _undo(chat, previous);
       } else if (reply['text'] == '') {
         turns.remove(reply);
       } else if (!_disposed && !temporary) {
         try {
           await _save({...chat, 'messages': turns});
+        } on TimeoutException catch (e) {
+          // Offline with a local model: the write stays queued for later.
+          if (!active.isLocal) error = friendly(e);
         } catch (e) {
           if (retryFrom != null) turns = previous;
           error = friendly(e);
@@ -1108,6 +1213,32 @@ class Session extends ChangeNotifier {
       }
       sending = false;
       update();
+    }
+    return !rejected;
+  }
+
+  /// Takes back a turn the model can never accept, so it isn't stuck in the
+  /// history being re-sent.
+  Future<void> _undo(Data chat, List<Data> previous) async {
+    turns = previous;
+    if (previous.isEmpty) currentId = null;
+    if (temporary) return;
+    try {
+      if (previous.isNotEmpty) {
+        await _save({...chat, 'messages': previous});
+      } else if (chat['local'] == true) {
+        await saveLocal(
+          history: localChats.where((x) => x['id'] != chat['id']).toList(),
+        );
+      } else {
+        await home
+            .collection('chats')
+            .doc(chat['id'])
+            .delete()
+            .timeout(const Duration(seconds: 18));
+      }
+    } catch (_) {
+      // The original error is more useful to show than a cleanup failure.
     }
   }
 

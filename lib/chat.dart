@@ -8,7 +8,6 @@ import 'package:flutter/rendering.dart'
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
-import 'package:markdown/markdown.dart' as md;
 import 'package:url_launcher/url_launcher.dart';
 
 import 'session.dart';
@@ -20,7 +19,6 @@ import 'package:share_plus/share_plus.dart';
 
 import 'chat_controls.dart';
 import 'voice.dart';
-import 'model_library.dart';
 import 'history_search.dart';
 import 'document.dart';
 import 'find_in_chat.dart';
@@ -28,6 +26,7 @@ import 'image_intent.dart';
 import 'image_turn.dart';
 import 'image_create.dart';
 import 'live_voice.dart';
+import 'markdown_view.dart';
 import 'pdf_text.dart';
 import 'chat_images.dart';
 
@@ -77,6 +76,9 @@ class _ChatViewState extends State<ChatView>
 
   /// The composer's Create image tool (072); sends go to an image model.
   bool imageMode = false;
+
+  /// The reply being read aloud, so only that message shows the player.
+  String? reading;
   String? findChatId;
   List<FindMatch> matches = const [];
   int matchAt = -1;
@@ -84,6 +86,8 @@ class _ChatViewState extends State<ChatView>
       matchAt >= 0 && matchAt < matches.length ? matches[matchAt] : null;
   bool get wide => MediaQuery.sizeOf(context).width >= 850;
   Color get accent => oakaiAccent.value;
+  Color get onAccent =>
+      accent.computeLuminance() > .55 ? Colors.black : Colors.white;
   ColorScheme get colors => Theme.of(context).colorScheme;
   bool get dark => colors.brightness == Brightness.dark;
   Color get muted => dark ? const Color(0xffb0b0b0) : const Color(0xff5f5f5f);
@@ -91,7 +95,6 @@ class _ChatViewState extends State<ChatView>
   @override
   void initState() {
     super.initState();
-    if (s.speechSpeed != 1.0) voice.setSpeed(s.speechSpeed);
     s.addListener(_onChanged);
     scroll.addListener(() {
       final visible = scroll.hasClients && scroll.position.extentAfter > 180;
@@ -124,7 +127,13 @@ class _ChatViewState extends State<ChatView>
     }
     final wasSending = _wasSending;
     _wasSending = s.sending;
-    if (wasSending && !s.sending && s.autoReadResponses && s.turns.isNotEmpty) {
+    // The voice page speaks its own replies while it is open.
+    if (wasSending &&
+        !s.sending &&
+        s.error == null &&
+        s.autoReadResponses &&
+        s.turns.isNotEmpty &&
+        ModalRoute.of(context)?.isCurrent == true) {
       final last = s.turns.last;
       if (last['role'] == 'assistant' && last['text'] is String) {
         final text = (last['text'] as String).trim();
@@ -331,11 +340,8 @@ class _ChatViewState extends State<ChatView>
     input.clear();
     focus.unfocus();
     unawaited(
-      s.send(text, files: pending, pictures: photos).then((_) {
-        if (mounted &&
-            s.turns.isEmpty &&
-            s.error != null &&
-            input.text.isEmpty) {
+      s.send(text, files: pending, pictures: photos).then((kept) {
+        if (mounted && !kept && input.text.isEmpty) {
           setState(() {
             input.text = text;
             files.addAll(pending);
@@ -391,9 +397,11 @@ class _ChatViewState extends State<ChatView>
             return (audio: r.audio, mime: r.mime);
           };
     // Apply device voice settings for TTS fallback.
+    if (voice.speed != s.speechSpeed) await voice.setSpeed(s.speechSpeed);
     voice.deviceVoiceName = s.deviceVoiceName;
     voice.deviceVoiceLocale = s.deviceVoiceLocale;
     if (read != null) {
+      reading = read;
       await voice.read(read);
     } else if (dictate) {
       await voice.dictate(input);
@@ -768,9 +776,9 @@ class _ChatViewState extends State<ChatView>
                       (C.paperclip, 'Files'),
                       (C.paintbrush, 'Create image'),
                       (C.book, 'Library'),
-                      (C.square_grid_2x2, 'Models and agents'),
-                      if (s.voiceEnabled) (C.waveform, 'Voice chat'),
-                      if (s.voiceEnabled) (Icons.graphic_eq_rounded, 'Live voice'),
+                      if (s.voiceEnabled &&
+                          s.tool('live')?.connection['type'] == 'openai')
+                        (Icons.graphic_eq_rounded, 'Live voice'),
                     ])
                       ListTile(
                         leading: CircleAvatar(
@@ -788,11 +796,7 @@ class _ChatViewState extends State<ChatView>
                                     : 'Describe it, or attach a photo to edit',
                               )
                             : label == 'Live voice'
-                            ? Text(
-                                s.tool('live') == null
-                                    ? 'Needs an OpenAI connection'
-                                    : 'Real-time voice conversation',
-                              )
+                            ? const Text('Real-time conversation with OpenAI')
                             : null,
                         onTap: () => Navigator.pop(ctx, label),
                       ),
@@ -837,10 +841,6 @@ class _ChatViewState extends State<ChatView>
         }
       case 'Library':
         await search(library: true);
-      case 'Models and agents':
-        await picker();
-      case 'Voice chat':
-        await useVoice();
       case 'Live voice':
         if (s.tool('live') == null) {
           notice('Add an OpenAI connection in Settings › AI to use live voice.');
@@ -910,110 +910,6 @@ class _ChatViewState extends State<ChatView>
           : sync
           ? {'local': false}
           : null,
-    );
-  }
-
-  void _showArchivedChats() {
-    final archived = s.chats.where((c) => c['archived'] == true).toList();
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (ctx) => DraggableScrollableSheet(
-        initialChildSize: 0.6,
-        minChildSize: 0.3,
-        maxChildSize: 0.9,
-        expand: false,
-        builder: (_, controller) => Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
-              child: Row(
-                children: [
-                  const Text(
-                    'Archived chats',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-                  ),
-                  const Spacer(),
-                  Text(
-                    '${archived.length}',
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: colors.onSurface.withValues(alpha: .5),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: archived.isEmpty
-                  ? Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            C.archivebox,
-                            size: 48,
-                            color: colors.onSurface.withValues(alpha: .3),
-                          ),
-                          const SizedBox(height: 12),
-                          Text(
-                            'No archived chats',
-                            style: TextStyle(
-                              fontSize: 16,
-                              color: colors.onSurface.withValues(alpha: .5),
-                            ),
-                          ),
-                        ],
-                      ),
-                    )
-                  : ListView.builder(
-                      controller: controller,
-                      itemCount: archived.length,
-                      itemBuilder: (_, i) {
-                        final c = archived[i];
-                        return ListTile(
-                          title: Text(
-                            c['title'] ?? 'Untitled',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          trailing: PopupMenuButton<String>(
-                            tooltip: 'Options',
-                            onSelected: (v) async {
-                              if (v == 'unarchive') {
-                                await s.change(c, {'archived': false});
-                                if (ctx.mounted) Navigator.pop(ctx);
-                              } else if (v == 'delete') {
-                                await s.change(c, null);
-                                if (ctx.mounted) Navigator.pop(ctx);
-                              }
-                            },
-                            itemBuilder: (_) => [
-                              const PopupMenuItem(
-                                value: 'unarchive',
-                                child: Text('Unarchive'),
-                              ),
-                              PopupMenuItem(
-                                value: 'delete',
-                                child: Text(
-                                  'Delete',
-                                  style: TextStyle(color: colors.error),
-                                ),
-                              ),
-                            ],
-                          ),
-                          onTap: () {
-                            Navigator.pop(ctx);
-                            s.open(c);
-                          },
-                        );
-                      },
-                    ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 
@@ -1221,21 +1117,6 @@ class _ChatViewState extends State<ChatView>
                     }
                   }
                 }),
-                row(C.square_grid_2x2, 'Models and agents', settings),
-                row(
-                  C.arrow_down_circle,
-                  'Local models',
-                  () => navigate(ModelLibrary(session: s)),
-                ),
-                if (s.voiceEnabled)
-                  row(C.waveform, 'Voice', () {
-                    drawer(false);
-                    useVoice();
-                  }),
-                row(C.archivebox, 'Archived', () {
-                  drawer(false);
-                  _showArchivedChats();
-                }),
                 if (pinned.isNotEmpty) ...[
                   headline('Pinned'),
                   ...pinned.map(chat),
@@ -1276,9 +1157,7 @@ class _ChatViewState extends State<ChatView>
                       fill: accent,
                       child: TextButton.icon(
                         style: TextButton.styleFrom(
-                          foregroundColor: accent.computeLuminance() > .55
-                              ? Colors.black
-                              : Colors.white,
+                          foregroundColor: onAccent,
                           padding: const EdgeInsets.symmetric(horizontal: 19),
                           minimumSize: const Size(108, 48),
                         ),
@@ -1741,22 +1620,24 @@ class _ChatViewState extends State<ChatView>
       );
     }
     if (m['generated'] == 'image') return createdImage(m, i);
+    final thinking = m['thinking'] as String?;
     if (text.isEmpty) {
-      return Align(
-        alignment: Alignment.centerLeft,
-        child: Container(
-          width: 14,
-          height: 14,
-          decoration: BoxDecoration(
-            color: colors.onSurface,
-            shape: BoxShape.circle,
-          ),
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 28),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            WaitingForReply(
+              local: s.selected?.isLocal == true,
+              thinking: thinking?.isNotEmpty == true,
+            ),
+            if (thinking != null && thinking.isNotEmpty)
+              ThinkingBlock(thinking: thinking, colors: colors),
+          ],
         ),
       );
     }
-    final thinking = m['thinking'] as String?;
-    final isStreaming = last && s.sending;
-    Widget content = Column(
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (thinking != null && thinking.isNotEmpty)
@@ -1774,36 +1655,7 @@ class _ChatViewState extends State<ChatView>
           softLineBreak: true,
           selectable: true,
           shrinkWrap: true,
-          styleSheet: MarkdownStyleSheet(
-            p: TextStyle(
-              fontSize: 17,
-              height: 1.48,
-              letterSpacing: -.15,
-              color: colors.onSurface,
-            ),
-            h1: const TextStyle(fontSize: 23, fontWeight: FontWeight.w600),
-            h2: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
-            h3: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-            strong: const TextStyle(fontWeight: FontWeight.w600),
-            blockSpacing: 14,
-            listIndent: 23,
-            // Bullets and numbers default to a fixed dark colour, which
-            // vanishes in dark mode; match the body text instead.
-            listBullet: TextStyle(
-              fontSize: 17,
-              height: 1.48,
-              color: colors.onSurface,
-            ),
-            code: TextStyle(
-              fontFamily: 'monospace',
-              fontSize: 14,
-              backgroundColor: colors.surfaceContainer,
-            ),
-            codeblockDecoration: BoxDecoration(
-              color: colors.surfaceContainer,
-              borderRadius: BorderRadius.circular(14),
-            ),
-          ),
+          styleSheet: oakaiMarkdownStyle(colors),
           imageBuilder: (_, title, alt) => Text(alt ?? title ?? 'Image'),
           onTapLink: (_, href, _) {
             final uri = Uri.tryParse(href ?? '');
@@ -1813,7 +1665,7 @@ class _ChatViewState extends State<ChatView>
           },
         ),
         if (!last || !s.sending) ...[
-          if (voice.speaking)
+          if (voice.speaking && reading == text)
             Padding(
               padding: const EdgeInsets.only(top: 12, bottom: 4),
               child: ReadAloudBar(voice: voice),
@@ -1922,15 +1774,6 @@ class _ChatViewState extends State<ChatView>
         const SizedBox(height: 12),
       ],
     );
-    if (isStreaming && text.length < 100) {
-      return AnimatedOpacity(
-        opacity: 1.0,
-        duration: const Duration(milliseconds: 300),
-        curve: Curves.easeOut,
-        child: content,
-      );
-    }
-    return content;
   }
 
   void _showMessageDetails(Data m) {
@@ -2055,9 +1898,7 @@ class _ChatViewState extends State<ChatView>
               hintStyle: TextStyle(
                 color: imageMode && !voice.listening
                     ? const Color(0xff3884f5)
-                    : dark
-                    ? Colors.white54
-                    : const Color(0xff888888),
+                    : muted,
               ),
               prefixIconConstraints: const BoxConstraints(
                 minWidth: 0,
@@ -2238,21 +2079,21 @@ class _ChatViewState extends State<ChatView>
                                         size: 16,
                                       )
                                     : sendable
-                                        ? const Icon(
+                                        ? Icon(
                                             Icons.arrow_upward_rounded,
                                             size: 22,
-                                            color: Colors.white,
+                                            color: onAccent,
                                           )
                                         : s.voiceEnabled
-                                            ? const ChatGlyph(
+                                            ? ChatGlyph(
                                                 'wave',
                                                 size: 20,
-                                                color: Colors.white,
+                                                color: onAccent,
                                               )
                                             : Icon(
                                                 Icons.arrow_upward_rounded,
                                                 size: 22,
-                                                color: Colors.white.withValues(alpha: .5),
+                                                color: colors.surface,
                                               ),
                                 s.sending
                                     ? s.stop
@@ -2869,6 +2710,76 @@ class _PictureViewer extends StatelessWidget {
   );
 }
 
+/// Shown until the first words arrive, so a slow model never looks stuck.
+class WaitingForReply extends StatefulWidget {
+  const WaitingForReply({
+    super.key,
+    required this.local,
+    required this.thinking,
+  });
+  final bool local, thinking;
+
+  @override
+  State<WaitingForReply> createState() => _WaitingForReplyState();
+}
+
+class _WaitingForReplyState extends State<WaitingForReply> {
+  int seconds = 0;
+  late final _clock = Timer.periodic(
+    const Duration(seconds: 1),
+    (_) => setState(() => seconds++),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _clock;
+  }
+
+  @override
+  void dispose() {
+    _clock.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).colorScheme.onSurfaceVariant;
+    final label = widget.thinking
+        ? 'Thinking…'
+        : widget.local && seconds >= 6
+        ? 'Loading the model. This can take a minute…'
+        : seconds >= 15
+        ? 'Still waiting for the model…'
+        : 'Waiting for a reply…';
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        children: [
+          SizedBox.square(
+            dimension: 16,
+            child: CircularProgressIndicator(strokeWidth: 2, color: color),
+          ),
+          const SizedBox(width: 12),
+          Flexible(
+            child: Semantics(
+              liveRegion: true,
+              child: Text(label, style: TextStyle(fontSize: 16, color: color)),
+            ),
+          ),
+          if (seconds >= 3)
+            ExcludeSemantics(
+              child: Text(
+                '  ${seconds}s',
+                style: TextStyle(fontSize: 14, color: color),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 class ThinkingBlock extends StatefulWidget {
   const ThinkingBlock({super.key, required this.thinking, required this.colors});
   final String thinking;
@@ -2883,7 +2794,7 @@ class _ThinkingBlockState extends State<ThinkingBlock> {
 
   @override
   Widget build(BuildContext context) {
-    final muted = widget.colors.onSurface.withValues(alpha: .5);
+    final muted = widget.colors.onSurfaceVariant;
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Column(
@@ -2927,178 +2838,11 @@ class _ThinkingBlockState extends State<ThinkingBlock> {
                 style: TextStyle(
                   fontSize: 14,
                   height: 1.5,
-                  color: widget.colors.onSurface.withValues(alpha: .7),
-                  fontFamily: 'monospace',
+                  color: widget.colors.onSurfaceVariant,
                 ),
               ),
             ),
         ],
-      ),
-    );
-  }
-}
-
-class CodeBlockBuilder extends MarkdownElementBuilder {
-  CodeBlockBuilder({required this.colors, required this.notice});
-  final ColorScheme colors;
-  final void Function(String) notice;
-
-  @override
-  Widget? visitElementAfterWithContext(
-    BuildContext context,
-    md.Element element,
-    TextStyle? preferredStyle,
-    TextStyle? parentStyle,
-  ) {
-    final code = element.textContent;
-    final language = element.attributes['class']?.replaceFirst('language-', '') ?? '';
-    final lines = code.split('\n').length;
-    final isLarge = lines > 15;
-
-    return Container(
-      margin: const EdgeInsets.symmetric(vertical: 8),
-      decoration: BoxDecoration(
-        color: colors.surfaceContainer,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: colors.outlineVariant.withValues(alpha: .3)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: colors.surfaceContainerHighest.withValues(alpha: .5),
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(11)),
-            ),
-            child: Row(
-              children: [
-                if (language.isNotEmpty)
-                  Text(
-                    language,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: colors.onSurface.withValues(alpha: .6),
-                    ),
-                  ),
-                const Spacer(),
-                _CodeButton(
-                  icon: C.doc_on_doc,
-                  label: 'Copy',
-                  onTap: () {
-                    Clipboard.setData(ClipboardData(text: code));
-                    notice('Code copied');
-                  },
-                  colors: colors,
-                ),
-                if (isLarge) ...[
-                  const SizedBox(width: 8),
-                  _CodeButton(
-                    icon: C.arrow_down_to_line,
-                    label: 'Download',
-                    onTap: () {
-                      final ext = _languageExtension(language);
-                      final name = 'code.$ext';
-                      SharePlus.instance.share(
-                        ShareParams(
-                          files: [
-                            XFile.fromData(
-                              Uint8List.fromList(utf8.encode(code)),
-                              name: name,
-                              mimeType: 'text/plain',
-                            ),
-                          ],
-                        ),
-                      );
-                    },
-                    colors: colors,
-                  ),
-                ],
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: SelectableText(
-              code.trimRight(),
-              style: TextStyle(
-                fontFamily: 'monospace',
-                fontSize: 13,
-                height: 1.5,
-                color: colors.onSurface,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  static String _languageExtension(String lang) => switch (lang.toLowerCase()) {
-    'python' || 'py' => 'py',
-    'javascript' || 'js' => 'js',
-    'typescript' || 'ts' => 'ts',
-    'java' => 'java',
-    'kotlin' || 'kt' => 'kt',
-    'swift' => 'swift',
-    'dart' => 'dart',
-    'go' => 'go',
-    'rust' || 'rs' => 'rs',
-    'c' => 'c',
-    'cpp' || 'c++' => 'cpp',
-    'csharp' || 'c#' || 'cs' => 'cs',
-    'ruby' || 'rb' => 'rb',
-    'php' => 'php',
-    'html' => 'html',
-    'css' => 'css',
-    'sql' => 'sql',
-    'json' => 'json',
-    'yaml' || 'yml' => 'yaml',
-    'xml' => 'xml',
-    'bash' || 'sh' || 'shell' => 'sh',
-    'markdown' || 'md' => 'md',
-    _ => 'txt',
-  };
-}
-
-class _CodeButton extends StatelessWidget {
-  const _CodeButton({
-    required this.icon,
-    required this.label,
-    required this.onTap,
-    required this.colors,
-  });
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-  final ColorScheme colors;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      label: label,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(8),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 14, color: colors.onSurface.withValues(alpha: .6)),
-              const SizedBox(width: 4),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: colors.onSurface.withValues(alpha: .6),
-                ),
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }
@@ -3126,7 +2870,7 @@ class _DetailRow extends StatelessWidget {
               label,
               style: TextStyle(
                 fontSize: 14,
-                color: colors.onSurface.withValues(alpha: .6),
+                color: colors.onSurfaceVariant,
               ),
             ),
           ),

@@ -115,7 +115,8 @@ export async function listLocal(config,signal) {
   const response = await request(config,'/api/v1/models',signal);
   const models = (await response.json()).models.filter(m=>m.type==='llm' && m.key);
   return [...new Map(models.map(m=>[m.key,{id:m.key,name:m.display_name||m.key,enabled:m.key===config.modelId,
-    streaming:true,available:true,crossRegion:false}])).values()];
+    streaming:true,available:true,crossRegion:false,
+    ...(m.capabilities?.vision!=null?{vision:m.capabilities.vision}:{})}])).values()];
 }
 export async function* streamLocal(config,{model,messages,instructions,maxTokens,signal}) {
   const turns=messages.map(chatCompletionsTurn);
@@ -131,8 +132,10 @@ export async function* streamLocal(config,{model,messages,instructions,maxTokens
       if(!data)continue;
       const event=JSON.parse(data);
       check(!event.error,'LM_UNAVAILABLE');
-      const delta=event.choices?.[0]?.delta?.content;
-      if(delta)yield delta;
+      const delta=event.choices?.[0]?.delta;
+      const thinking=delta?.reasoning_content||delta?.reasoning;
+      if(typeof thinking==='string'&&thinking)yield {thinking};
+      if(delta?.content)yield delta.content;
     }
   }
   check(pending.trim()==='data: [DONE]','STREAM_LOST');

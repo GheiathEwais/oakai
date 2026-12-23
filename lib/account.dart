@@ -13,12 +13,15 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'markdown_view.dart';
 import 'session.dart';
 
 const _maxBytes = 4 * 1024 * 1024;
 const _maxSide = 800;
 const _themeKey = 'oakai.appearance';
 const _accentKey = 'oakai.accent';
+/// Matches pubspec.yaml; a test keeps them in step.
+const appVersion = '0.2.0';
 const _defaultAccent = Color(0xff3882f6);
 final oakaiThemeMode = ValueNotifier(ThemeMode.system);
 final oakaiAccent = ValueNotifier<Color>(_defaultAccent);
@@ -486,23 +489,16 @@ class _AccountScreenState extends State<AccountScreen> {
                   ],
                 ),
               ),
+            ],
+          ),
+          _Group(
+            title: 'AI',
+            children: [
               _Row(
-                icon: Icons.tune_rounded,
-                label: 'Providers, models and agents',
+                icon: Icons.auto_awesome_outlined,
+                label: 'AI setup',
                 onTap: _signingOut ? null : widget.onAi,
               ),
-              if (session != null)
-                _Row(
-                  icon: Icons.inventory_2_outlined,
-                  label: 'Archived chats',
-                  onTap: _signingOut
-                      ? null
-                      : () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => _Archive(session: session),
-                          ),
-                        ),
-                ),
             ],
           ),
           _Group(
@@ -521,6 +517,23 @@ class _AccountScreenState extends State<AccountScreen> {
               ),
             ],
           ),
+          if (session != null)
+            _Group(
+              title: 'Data',
+              children: [
+                _Row(
+                  icon: Icons.inventory_2_outlined,
+                  label: 'Archived chats',
+                  onTap: _signingOut
+                      ? null
+                      : () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => _Archive(session: session),
+                          ),
+                        ),
+                ),
+              ],
+            ),
           _Group(
             title: 'App',
             children: [
@@ -542,32 +555,12 @@ class _AccountScreenState extends State<AccountScreen> {
             ],
           ),
           _Group(
-            title: 'Support',
-            children: [
-              _Row(
-                icon: Icons.help_outline_rounded,
-                label: 'Help center',
-                onTap: () => launchUrl(Uri.parse('https://oakai.app/help')),
-              ),
-              _Row(
-                icon: Icons.privacy_tip_outlined,
-                label: 'Privacy policy',
-                onTap: () => launchUrl(Uri.parse('https://oakai.app/privacy')),
-              ),
-              _Row(
-                icon: Icons.description_outlined,
-                label: 'Terms of service',
-                onTap: () => launchUrl(Uri.parse('https://oakai.app/terms')),
-              ),
-            ],
-          ),
-          _Group(
             children: [
               _Row(
                 icon: Icons.info_outline_rounded,
                 label: 'Version',
                 trailing: Text(
-                  '0.2.0',
+                  appVersion,
                   style: _rowText.copyWith(color: _muted(context)),
                 ),
                 onTap: null,
@@ -1271,7 +1264,7 @@ class _PhotoCropperState extends State<_PhotoCropper> {
             'Pinch to zoom, drag to position',
             style: TextStyle(
               fontSize: 12,
-              color: colors.onSurface.withValues(alpha: .6),
+              color: colors.onSurfaceVariant,
             ),
           ),
           Padding(
@@ -1547,7 +1540,7 @@ class _ArchivedConversation extends StatelessWidget {
           return MarkdownBody(
             data: text,
             selectable: true,
-            styleSheet: MarkdownStyleSheet(p: _rowText.copyWith(height: 1.5)),
+            styleSheet: oakaiMarkdownStyle(Theme.of(context).colorScheme),
             imageBuilder: (_, title, alt) => Text(alt ?? title ?? 'Image'),
             onTapLink: (_, href, _) {
               final url = Uri.tryParse(href ?? '');
@@ -1677,7 +1670,7 @@ class _CustomInstructionsState extends State<_CustomInstructions> {
                   'Share context about yourself that helps the assistant give better answers.',
                   style: TextStyle(
                     fontSize: 13,
-                    color: colors.onSurface.withValues(alpha: .6),
+                    color: colors.onSurfaceVariant,
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -1709,7 +1702,7 @@ class _CustomInstructionsState extends State<_CustomInstructions> {
                   'Describe your preferred response style, tone, or format.',
                   style: TextStyle(
                     fontSize: 13,
-                    color: colors.onSurface.withValues(alpha: .6),
+                    color: colors.onSurfaceVariant,
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -1741,7 +1734,7 @@ class _CustomInstructionsState extends State<_CustomInstructions> {
                   'Adjust how the assistant communicates with you.',
                   style: TextStyle(
                     fontSize: 13,
-                    color: colors.onSurface.withValues(alpha: .6),
+                    color: colors.onSurfaceVariant,
                   ),
                 ),
                 const SizedBox(height: 16),
@@ -1787,7 +1780,7 @@ class _CustomInstructionsState extends State<_CustomInstructions> {
                   'Enable or disable specific features.',
                   style: TextStyle(
                     fontSize: 13,
-                    color: colors.onSurface.withValues(alpha: .6),
+                    color: colors.onSurfaceVariant,
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -1867,7 +1860,7 @@ class _FeatureToggle extends StatelessWidget {
                   subtitle,
                   style: TextStyle(
                     fontSize: 12,
-                    color: colors.onSurface.withValues(alpha: .55),
+                    color: colors.onSurfaceVariant,
                   ),
                 ),
               ],
@@ -1926,7 +1919,7 @@ class _TraitSlider extends StatelessWidget {
                 leftLabel,
                 style: TextStyle(
                   fontSize: 11,
-                  color: colors.onSurface.withValues(alpha: .5),
+                  color: colors.onSurfaceVariant,
                 ),
               ),
               Expanded(
@@ -1948,7 +1941,7 @@ class _TraitSlider extends StatelessWidget {
                 rightLabel,
                 style: TextStyle(
                   fontSize: 11,
-                  color: colors.onSurface.withValues(alpha: .5),
+                  color: colors.onSurfaceVariant,
                 ),
               ),
             ],

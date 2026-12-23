@@ -78,14 +78,14 @@ class _ProjectsPageState extends State<ProjectsPage> {
                   Icon(
                     Icons.folder_outlined,
                     size: 64,
-                    color: colors.onSurface.withValues(alpha: .3),
+                    color: colors.onSurfaceVariant,
                   ),
                   const SizedBox(height: 16),
                   Text(
                     'No projects yet',
                     style: TextStyle(
                       fontSize: 18,
-                      color: colors.onSurface.withValues(alpha: .6),
+                      color: colors.onSurfaceVariant,
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -93,7 +93,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
                     'Create a project to organize your work',
                     style: TextStyle(
                       fontSize: 14,
-                      color: colors.onSurface.withValues(alpha: .4),
+                      color: colors.onSurfaceVariant,
                     ),
                   ),
                   const SizedBox(height: 24),
@@ -206,7 +206,7 @@ class _ProjectCard extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 13,
-                            color: colors.onSurface.withValues(alpha: .6),
+                            color: colors.onSurfaceVariant,
                           ),
                         ),
                       ],
@@ -217,28 +217,28 @@ class _ProjectCard extends StatelessWidget {
                             Icon(
                               CupertinoIcons.chat_bubble_2,
                               size: 14,
-                              color: colors.onSurface.withValues(alpha: .4),
+                              color: colors.onSurfaceVariant,
                             ),
                             const SizedBox(width: 4),
                             Text(
                               '$chatCount',
                               style: TextStyle(
                                 fontSize: 12,
-                                color: colors.onSurface.withValues(alpha: .5),
+                                color: colors.onSurfaceVariant,
                               ),
                             ),
                             const SizedBox(width: 12),
                             Icon(
                               Icons.attach_file_rounded,
                               size: 14,
-                              color: colors.onSurface.withValues(alpha: .4),
+                              color: colors.onSurfaceVariant,
                             ),
                             const SizedBox(width: 4),
                             Text(
                               '$sourceCount',
                               style: TextStyle(
                                 fontSize: 12,
-                                color: colors.onSurface.withValues(alpha: .5),
+                                color: colors.onSurfaceVariant,
                               ),
                             ),
                           ],
@@ -250,7 +250,7 @@ class _ProjectCard extends StatelessWidget {
                 ExcludeSemantics(
                   child: Icon(
                     Icons.chevron_right_rounded,
-                    color: colors.onSurface.withValues(alpha: .3),
+                    color: colors.onSurfaceVariant,
                   ),
                 ),
               ],
@@ -407,7 +407,7 @@ class _ProjectDetailPageState extends State<ProjectDetailPage> {
               description,
               style: TextStyle(
                 fontSize: 15,
-                color: colors.onSurface.withValues(alpha: .7),
+                color: colors.onSurfaceVariant,
               ),
             ),
             const SizedBox(height: 16),
@@ -458,7 +458,7 @@ class _ProjectDetailPageState extends State<ProjectDetailPage> {
                   'No sources added yet',
                   style: TextStyle(
                     fontSize: 14,
-                    color: colors.onSurface.withValues(alpha: .5),
+                    color: colors.onSurfaceVariant,
                   ),
                 ),
               ),
@@ -561,7 +561,7 @@ class _ProjectChats extends StatelessWidget {
                 'No chats in this project yet',
                 style: TextStyle(
                   fontSize: 14,
-                  color: colors.onSurface.withValues(alpha: .5),
+                  color: colors.onSurfaceVariant,
                 ),
               ),
             ),
@@ -793,7 +793,7 @@ class _ProjectEditorState extends State<_ProjectEditor> {
             'These instructions apply to all chats in this project.',
             style: TextStyle(
               fontSize: 12,
-              color: colors.onSurface.withValues(alpha: .6),
+              color: colors.onSurfaceVariant,
             ),
           ),
           const SizedBox(height: 8),
