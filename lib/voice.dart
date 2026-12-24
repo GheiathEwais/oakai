@@ -18,9 +18,49 @@ const _micDenied =
 const _audioUnavailable =
     'Couldn’t read aloud. Check your device’s speech settings.';
 
+/// Constructing FlutterTts takes over the plug-in's only callback channel, so
+/// every caller must share one instance or completion events are lost.
+final _deviceTts = FlutterTts();
+
+/// Converts a user-facing speed (1.0 is normal) to the plug-in's scale. The
+/// browser uses 1.0 as normal; every native platform uses 0.5.
+double deviceSpeechRate(double speed, {bool web = kIsWeb}) =>
+    web ? speed : speed / 2;
+
+Future<bool> _openMic(SpeechToText speech) => speech.initialize(
+  options: [
+    SpeechToText.androidNoBluetooth,
+    if (kIsWeb && defaultTargetPlatform == TargetPlatform.android)
+      SpeechToText.webDoNotAggregate,
+  ],
+);
+
+/// A denied runtime permission makes initialize() fail without an error event,
+/// so name the remedy here rather than a generic failure.
+Future<String> _micProblem(SpeechToText speech) async => kIsWeb
+    ? 'This browser doesn’t support dictation. Try a supported browser or type your message.'
+    : await speech.hasPermission
+    ? _micUnavailable
+    : _micDenied;
+
+bool _heardNothing(String code) =>
+    const {'error_no_match', 'error_speech_timeout', 'no-speech'}.contains(code);
+
+String _micError(String code) => switch (code) {
+  'error_permission' || 'not-allowed' || 'service-not-allowed' =>
+    kIsWeb
+        ? 'Allow microphone access for this site in your browser settings to use voice.'
+        : _micDenied,
+  'error_network' || 'error_network_timeout' || 'network' =>
+    'Speech recognition couldn’t connect. Check the network and try again.',
+  _ when _heardNothing(code) =>
+    'I didn’t hear any words. Tap the microphone to try again.',
+  _ => _micUnavailable,
+};
+
 /// One controller per signed-in chat surface. Stop invalidates pending
 /// recognition immediately, including results racing a navigation or sign-out.
-class VoiceController extends ChangeNotifier {
+class VoiceController extends ChangeNotifier implements VoiceMouth {
   VoiceController({required ValueChanged<String> onError}) {
     _onError = onError;
     _lifecycle = AppLifecycleListener(onHide: stop);
@@ -28,17 +68,23 @@ class VoiceController extends ChangeNotifier {
 
   late final AppLifecycleListener _lifecycle;
   final _speech = SpeechToText();
-  late final _tts = FlutterTts();
+  final _tts = _deviceTts;
   AudioPlayer? _player;
   StreamSubscription<void>? _done;
   StreamSubscription<Duration>? _positionSub;
   StreamSubscription<Duration>? _durationSub;
   Completer<void>? _clip;
 
+  /// Completes when the clip started by [say] ends or is stopped.
+  Completer<void>? _said;
+
+  /// The device-voice chunk being read, kept so pause can resume it.
+  String _chunk = '';
+
   /// Provider speech for one chunk of text, or null to use the device voice.
   Future<({Uint8List audio, String mime})> Function(String text)? natural;
 
-  /// Device voice settings from Session.
+  /// Device voice settings from Session; null or empty is the system default.
   String? deviceVoiceName;
   String? deviceVoiceLocale;
 
@@ -68,15 +114,26 @@ class VoiceController extends ChangeNotifier {
 
   void _error(int epoch, String message) {
     if (!_current(epoch)) return;
+    final said = _said;
+    if (said != null && !said.isCompleted) {
+      _said = null;
+      unawaited(stop());
+      said.completeError(OakError(message));
+      return;
+    }
     unawaited(stop());
     _onError?.call(message);
   }
 
+  @override
   Future<void> stop() async {
     _epoch++;
     _timeout?.cancel();
     final mic = listening, audio = speaking;
     if (!mic && !audio) return;
+    final said = _said;
+    _said = null;
+    _chunk = '';
     _target = null;
     _prefix = _expected = '';
     _speaking = false;
@@ -104,6 +161,7 @@ class VoiceController extends ChangeNotifier {
       _tts.cancelHandler = null;
       _tts.errorHandler = null;
       _tts.completionHandler = null;
+      _tts.continueHandler = null;
     }
     if (_onError != null) notifyListeners();
     try {
@@ -113,6 +171,8 @@ class VoiceController extends ChangeNotifier {
       _onError?.call(
         "Couldn’t stop voice. Check your device’s audio controls.",
       );
+    } finally {
+      if (said?.isCompleted == false) said!.complete();
     }
   }
 
@@ -123,6 +183,7 @@ class VoiceController extends ChangeNotifier {
     if (_usingNatural) {
       await _player?.pause();
     } else {
+      _timeout?.cancel();
       await _tts.pause();
     }
   }
@@ -133,6 +194,10 @@ class VoiceController extends ChangeNotifier {
     notifyListeners();
     if (_usingNatural) {
       await _player?.resume();
+    } else if (_chunk.isNotEmpty) {
+      // The plug-in has no resume; speaking the same text again continues
+      // from the word where it paused.
+      await _utter(_epoch, _chunk);
     }
   }
 
@@ -160,7 +225,7 @@ class VoiceController extends ChangeNotifier {
     if (_usingNatural) {
       await _player?.setPlaybackRate(_speed);
     } else {
-      await _tts.setSpeechRate(_speed);
+      await _tts.setSpeechRate(deviceSpeechRate(_speed));
     }
   }
 
@@ -190,42 +255,15 @@ class VoiceController extends ChangeNotifier {
         : '$_expected ';
     notifyListeners();
     try {
-      final available = await _speech.initialize(
-        options: [
-          SpeechToText.androidNoBluetooth,
-          if (kIsWeb && defaultTargetPlatform == TargetPlatform.android)
-            SpeechToText.webDoNotAggregate,
-        ],
-      );
+      final available = await _openMic(_speech);
       if (!_current(epoch)) return;
       if (!available) {
-        // A denied runtime permission makes initialize() fail without an
-        // error event, so name the remedy here rather than a generic failure.
-        final denied = !kIsWeb && !await _speech.hasPermission;
-        if (!_current(epoch)) return;
-        _error(
-          epoch,
-          kIsWeb
-              ? 'This browser doesn’t support dictation. Try a supported browser or type your message.'
-              : denied
-              ? _micDenied
-              : _micUnavailable,
-        );
+        final message = await _micProblem(_speech);
+        _error(epoch, message);
         return;
       }
-      _speech.errorListener = (error) {
-        final message = switch (error.errorMsg) {
-          'error_permission' || 'not-allowed' || 'service-not-allowed' =>
-            kIsWeb
-                ? 'Allow microphone access for this site in your browser settings to use voice.'
-                : _micDenied,
-          'error_network' || 'error_network_timeout' || 'network' => 'Speech recognition couldn’t connect. Check the network and try again.',
-          'error_no_match' || 'error_speech_timeout' || 'no-speech' =>
-            'I didn’t hear any words. Tap the microphone to try again.',
-          _ => _micUnavailable,
-        };
-        _error(epoch, message);
-      };
+      _speech.errorListener = (error) =>
+          _error(epoch, _micError(error.errorMsg));
       _speech.statusListener = (status) {
         if (!_current(epoch)) return;
         if (status == SpeechToText.doneStatus) {
@@ -267,10 +305,34 @@ class VoiceController extends ChangeNotifier {
 
   Future<void> read(String text) async {
     if (speaking) return stop();
-    if (_onError == null || text.trim().isEmpty) return;
+    final plain = speakable(text).join('\n');
+    if (plain.isEmpty) {
+      return _onError?.call('This reply has no text to read aloud.');
+    }
+    await _start(plain, null);
+  }
+
+  /// Speaks [text] as given and completes when it ends or is stopped. Throws
+  /// when no voice can play it.
+  @override
+  Future<void> say(String text) async {
+    final said = Completer<void>();
+    unawaited(_start(text, said));
+    await said.future;
+  }
+
+  Future<void> _start(String text, Completer<void>? said) async {
+    if (_onError == null || text.trim().isEmpty) {
+      said?.complete();
+      return;
+    }
     final epoch = _epoch + 1;
     await stop();
-    if (!_current(epoch)) return;
+    if (!_current(epoch)) {
+      said?.complete();
+      return;
+    }
+    _said = said;
     _speaking = true;
     notifyListeners();
     final voice = natural;
@@ -280,18 +342,21 @@ class VoiceController extends ChangeNotifier {
         return;
       } catch (_) {
         if (!_current(epoch)) return;
+        // A conversation would otherwise fail and warn on every sentence.
+        if (said != null) natural = null;
         _onError?.call(
           'Natural voice is unavailable, so the device voice is reading.',
         );
       }
     }
     _usingNatural = false;
-    await _tts.setSpeechRate(_speed);
-    if (deviceVoiceName != null) {
-      await _tts.setVoice({'name': deviceVoiceName!, 'locale': deviceVoiceLocale ?? ''});
-    } else if (deviceVoiceLocale != null) {
-      await _tts.setLanguage(deviceVoiceLocale!);
+    try {
+      await _tts.setSpeechRate(deviceSpeechRate(_speed));
+      await _applyDeviceVoice();
+    } catch (_) {
+      return _error(epoch, _audioUnavailable);
     }
+    if (!_current(epoch)) return;
     _tts.setErrorHandler((_) => _error(epoch, _audioUnavailable));
     _tts.setCancelHandler(() {
       if (_current(epoch)) unawaited(stop());
@@ -299,7 +364,30 @@ class VoiceController extends ChangeNotifier {
     _tts.setStartHandler(() {
       if (_current(epoch)) _timeout?.cancel();
     });
+    _tts.setContinueHandler(() {
+      if (_current(epoch)) _timeout?.cancel();
+    });
     await _speak(epoch, text.trim());
+  }
+
+  bool _voiceApplied = false;
+
+  Future<void> _applyDeviceVoice() async {
+    final name = deviceVoiceName ?? '', locale = deviceVoiceLocale ?? '';
+    if (name.isNotEmpty) {
+      await _tts.setVoice({'name': name, 'locale': locale});
+      _voiceApplied = true;
+    } else if (locale.isNotEmpty) {
+      await _tts.setLanguage(locale);
+      _voiceApplied = true;
+    } else if (_voiceApplied) {
+      try {
+        await _tts.clearVoice();
+        _voiceApplied = false;
+      } catch (_) {
+        // Browsers cannot clear a voice; the last one stays until a reload.
+      }
+    }
   }
 
   /// Splits at sentence or word edges below the gateway's 4,000 characters.
@@ -374,12 +462,18 @@ class VoiceController extends ChangeNotifier {
         unawaited(_speak(epoch, rest));
       }
     });
+    _chunk = text.substring(0, end);
+    await _utter(epoch, _chunk);
+  }
+
+  Future<void> _utter(int epoch, String chunk) async {
+    _timeout?.cancel();
     _timeout = Timer(
       const Duration(seconds: 12),
       () => _error(epoch, _audioUnavailable),
     );
     try {
-      final result = await _tts.speak(text.substring(0, end), focus: true);
+      final result = await _tts.speak(chunk, focus: true);
       if (result == 0) _error(epoch, _audioUnavailable);
     } catch (_) {
       _error(epoch, _audioUnavailable);
@@ -400,7 +494,7 @@ class VoiceController extends ChangeNotifier {
 
   /// Returns available device voices grouped by locale.
   static Future<List<({String name, String locale, String displayName})>> getDeviceVoices() async {
-    final tts = FlutterTts();
+    final tts = _deviceTts;
     try {
       final voices = await tts.getVoices as List?;
       if (voices == null) return [];
@@ -422,7 +516,7 @@ class VoiceController extends ChangeNotifier {
 
   /// Returns available TTS languages.
   static Future<List<String>> getDeviceLanguages() async {
-    final tts = FlutterTts();
+    final tts = _deviceTts;
     try {
       final languages = await tts.getLanguages as List?;
       if (languages == null) return [];
@@ -582,76 +676,6 @@ class ReadAloudBar extends StatelessWidget {
   }
 }
 
-class VoiceIntro extends StatelessWidget {
-  const VoiceIntro({super.key, required this.onStart});
-  final VoidCallback onStart;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 360),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const _VoiceOrb(),
-              const SizedBox(height: 20),
-              const Text(
-                'Meet Oakai Voice',
-                style: TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: -.3,
-                ),
-              ),
-              const SizedBox(height: 3),
-              Text(
-                'Speak your message, review it before sending and hear replies aloud.',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: colors.onSurfaceVariant,
-                  fontSize: 15,
-                  height: 1.33,
-                ),
-              ),
-              const SizedBox(height: 20),
-              DecoratedBox(
-                decoration: const ShapeDecoration(
-                  shape: StadiumBorder(),
-                  shadows: [
-                    BoxShadow(
-                      color: Color(0x0f000000),
-                      blurRadius: 16,
-                      offset: Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: OutlinedButton(
-                  onPressed: onStart,
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(120, 44),
-                    backgroundColor: colors.surface,
-                    side: BorderSide(color: colors.outlineVariant, width: .6),
-                    textStyle: const TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w600,
-                    ),
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                  ),
-                  child: const Text('Start Voice'),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _VoiceOrb extends StatelessWidget {
   const _VoiceOrb({this.active = false});
   final bool active;
@@ -659,7 +683,9 @@ class _VoiceOrb extends StatelessWidget {
   @override
   Widget build(BuildContext context) => AnimatedScale(
     scale: active ? 1.18 : 1,
-    duration: const Duration(milliseconds: 320),
+    duration: MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 320),
     curve: Curves.easeInOut,
     child: const ClipOval(
       child: CustomPaint(size: Size.square(96), painter: _Sky()),
@@ -702,7 +728,517 @@ class _Sky extends CustomPainter {
   bool shouldRepaint(_Sky oldDelegate) => false;
 }
 
-/// A push-to-talk conversation. Only the Send action calls Session.send.
+/// Hears one spoken turn at a time.
+abstract interface class VoiceEar {
+  /// Opens the microphone for one turn. [onEnd] runs once, when the speaker
+  /// pauses or hearing fails; a [problem] means trying again won't help.
+  Future<void> listen({
+    required ValueChanged<String> onWords,
+    required void Function({String? problem}) onEnd,
+  });
+
+  /// Ends the turn early and keeps its words.
+  Future<void> finish();
+
+  /// Closes the microphone and discards the turn without calling back.
+  Future<void> cancel();
+}
+
+/// Speaks one clip at a time.
+abstract interface class VoiceMouth {
+  /// Completes when [text] was spoken or stopped; throws if it can't be.
+  Future<void> say(String text);
+  Future<void> stop();
+}
+
+/// Answers one message.
+abstract interface class VoiceBrain {
+  /// Calls [onReply] with the whole reply so far as it streams in. Resolves
+  /// to the final reply, or an error to show.
+  Future<({String reply, String? error})> send(
+    String text,
+    ValueChanged<String> onReply,
+  );
+  void stop();
+}
+
+final _sentenceEnd = RegExp(
+  r'''(?:[.!?…]+["'”’)\]*_]*(?=\s)|[。！？]+[”’」』]*)''',
+);
+final _abbreviation = RegExp(
+  r'(?:^|[\s(])(?:\d{1,3}|[A-Za-z]|e\.g|i\.e|etc|vs|Mr|Mrs|Ms|Dr|St|No)\.$',
+);
+
+/// Splits Markdown into plain sentences to speak, leaving out code, reasoning
+/// tags and symbols. With [done] false an unfinished last sentence is held
+/// back, so the result for a growing reply only ever gains entries.
+List<String> speakable(String markdown, {bool done = true}) {
+  var text = markdown.replaceAll(
+    RegExp(r'<think(?:ing)?>[\s\S]*?</think(?:ing)?>'),
+    '',
+  );
+  final open = text.indexOf(RegExp(r'<think(?:ing)?>'));
+  if (open >= 0) text = text.substring(0, open);
+  final out = <String>[];
+  void add(String raw) {
+    final plain = _plain(raw);
+    if (RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(plain)) out.add(plain);
+  }
+
+  String? fence;
+  final lines = text.split('\n');
+  for (final (i, line) in lines.indexed) {
+    final whole = done || i < lines.length - 1;
+    final mark = RegExp(r'^\s*(?:[-*+]\s+|\d+[.)]\s+)?(`{3,}|~{3,})')
+        .firstMatch(line)
+        ?.group(1);
+    if (fence != null) {
+      if (whole && mark != null && mark.startsWith(fence)) fence = null;
+      continue;
+    }
+    if (mark != null) {
+      fence = mark;
+      continue;
+    }
+    final table = line.trimLeft().startsWith('|');
+    if (table) {
+      if (whole) {
+        add(line.split('|').where((c) => c.trim().isNotEmpty).join(', '));
+      }
+      continue;
+    }
+    var start = 0;
+    for (final end in _sentenceEnd.allMatches(line)) {
+      final piece = line.substring(start, end.end);
+      if (_abbreviation.hasMatch(piece)) continue;
+      add(piece);
+      start = end.end;
+    }
+    if (whole) add(line.substring(start));
+  }
+  return out;
+}
+
+String _plain(String raw) => raw
+    .replaceAllMapped(
+      RegExp(r'!?\[([^\]]*)\]\([^)]*\)'),
+      (m) => m.group(1)!,
+    )
+    .replaceAll(RegExp(r'https?://\S+'), 'link')
+    .replaceAll(RegExp(r'<[^>\s][^>]*>'), '')
+    .replaceFirst(RegExp(r'^\s*(?:>\s*)*(?:#{1,6}\s+|[-*+]\s+)?'), '')
+    .replaceFirst(RegExp(r'^\[[ xX]\]\s+'), '')
+    .replaceAll(RegExp(r'\*+|~~|`|(?<!\w)_+|_+(?!\w)'), '')
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim();
+
+enum VoicePhase { idle, listening, thinking, speaking, muted, paused, ended }
+
+/// A hands-free conversation: listen, send, speak the reply, listen again,
+/// until [end]. The microphone is never open while a reply is being spoken.
+class VoiceConversation extends ChangeNotifier {
+  VoiceConversation({
+    required this._ear,
+    required this._mouth,
+    required this._brain,
+  });
+
+  final VoiceEar _ear;
+  final VoiceMouth _mouth;
+  final VoiceBrain _brain;
+
+  /// Empty listening rounds before the microphone rests until a tap.
+  static const _patience = 3;
+  static const _backoff = Duration(milliseconds: 600);
+
+  /// Lets the last spoken word fade before the microphone opens.
+  static const _settle = Duration(milliseconds: 350);
+  static const _maxClip = 1500;
+
+  VoicePhase _phase = VoicePhase.idle;
+  bool _muted = false;
+  bool _disposed = false;
+  String _words = '';
+  String _heard = '';
+  String _caption = '';
+  String? _problem;
+  int _exchanges = 0;
+  int _empty = 0;
+
+  // Every wait and callback belongs to one turn; a newer turn silences it.
+  int _turn = 0;
+  Timer? _next;
+  Future<void> _sent = Future.value();
+  List<String> _ready = const [];
+  int _spoken = 0;
+  bool _complete = false;
+  bool _talking = false;
+
+  VoicePhase get phase => _phase;
+  bool get muted => _muted;
+
+  /// What the user said, and the part of the reply being spoken.
+  String get heard => _heard;
+  String get caption => _caption;
+
+  /// Whether this turn already has words to send.
+  bool get hearing => _phase == VoicePhase.listening && _words.isNotEmpty;
+
+  /// Why the conversation paused, when something went wrong.
+  String? get problem => _problem;
+
+  /// Replies completed in this conversation.
+  int get exchanges => _exchanges;
+
+  void _show(VoicePhase phase) {
+    if (_disposed) return;
+    _phase = phase;
+    notifyListeners();
+  }
+
+  bool _stale(int turn) => turn != _turn || _phase == VoicePhase.ended;
+
+  int _newTurn() {
+    _next?.cancel();
+    _talking = false;
+    return ++_turn;
+  }
+
+  Future<void> start() async {
+    if (_phase == VoicePhase.idle) await _listen();
+  }
+
+  Future<void> _listen() async {
+    final turn = _newTurn();
+    if (_muted) return _show(VoicePhase.muted);
+    _words = '';
+    _show(VoicePhase.listening);
+    try {
+      await _ear.listen(
+        onWords: (text) {
+          if (_stale(turn) || text.trim().isEmpty) return;
+          _words = text.trim();
+          _heard = _words;
+          _caption = '';
+          notifyListeners();
+        },
+        onEnd: ({problem}) {
+          if (_stale(turn)) return;
+          if (problem != null) {
+            unawaited(_halt(problem));
+          } else if (_words.isEmpty) {
+            _nothingHeard();
+          } else {
+            unawaited(_ask(_words));
+          }
+        },
+      );
+    } catch (_) {
+      if (!_stale(turn)) await _halt(_micUnavailable);
+    }
+  }
+
+  void _nothingHeard() {
+    _newTurn();
+    _empty++;
+    if (_empty >= _patience) return _show(VoicePhase.paused);
+    _next = Timer(_backoff * (1 << (_empty - 1)), _listen);
+  }
+
+  Future<void> _ask(String text) async {
+    final turn = _newTurn();
+    _empty = 0;
+    _ready = const [];
+    _spoken = 0;
+    _complete = false;
+    _show(VoicePhase.thinking);
+    // An interrupted reply may still be closing; sending over it is refused.
+    await _sent;
+    if (_stale(turn)) return;
+    final sent = Completer<void>();
+    _sent = sent.future;
+    ({String reply, String? error}) result;
+    try {
+      result = await _brain.send(text, (reply) {
+        if (_stale(turn)) return;
+        _ready = speakable(reply, done: false);
+        unawaited(_talk(turn));
+      });
+    } catch (_) {
+      result = (reply: '', error: 'Couldn’t get a reply. Tap to continue.');
+    } finally {
+      sent.complete();
+    }
+    if (_stale(turn)) return;
+    if (result.error != null) return _halt(result.error!);
+    _ready = speakable(result.reply);
+    if (_ready.isEmpty) _ready = const ['The reply is in the chat.'];
+    _complete = true;
+    _exchanges++;
+    await _talk(turn);
+  }
+
+  /// Speaks every sentence that is ready, then waits for more or listens.
+  Future<void> _talk(int turn) async {
+    if (_talking) return;
+    _talking = true;
+    while (_spoken < _ready.length) {
+      final clip = StringBuffer(_ready[_spoken++]);
+      while (_spoken < _ready.length &&
+          clip.length + _ready[_spoken].length < _maxClip) {
+        clip.write(' ${_ready[_spoken++]}');
+      }
+      for (final part in VoiceController._chunks('$clip', _maxClip)) {
+        _caption = part;
+        _show(VoicePhase.speaking);
+        try {
+          await _mouth.say(part);
+        } catch (e) {
+          if (!_stale(turn)) {
+            await _halt(e is OakError ? e.message : _audioUnavailable);
+          }
+          return;
+        }
+        if (_stale(turn)) return;
+      }
+    }
+    _talking = false;
+    if (!_complete) return _show(VoicePhase.thinking);
+    _show(_muted ? VoicePhase.muted : VoicePhase.listening);
+    if (!_muted) _next = Timer(_settle, _listen);
+  }
+
+  /// The orb: interrupts a reply, sends what was said so far, or resumes.
+  Future<void> tap() async {
+    switch (_phase) {
+      case VoicePhase.idle || VoicePhase.ended:
+        return;
+      case VoicePhase.listening:
+        if (_words.isNotEmpty) await _ear.finish();
+      case VoicePhase.muted:
+        await toggleMute();
+      case VoicePhase.thinking || VoicePhase.speaking || VoicePhase.paused:
+        final turn = _newTurn();
+        _muted = false;
+        _empty = 0;
+        _problem = null;
+        _caption = '';
+        _show(VoicePhase.listening);
+        await _silence();
+        if (!_stale(turn)) await _listen();
+    }
+  }
+
+  Future<void> toggleMute() async {
+    if (_phase == VoicePhase.ended) return;
+    _muted = !_muted;
+    if (_muted && _phase == VoicePhase.listening) {
+      _newTurn();
+      _show(VoicePhase.muted);
+      await _ear.cancel();
+    } else if (!_muted && _phase == VoicePhase.muted) {
+      _empty = 0;
+      await _listen();
+    } else {
+      // A reply in progress keeps going; muting applies when it ends.
+      _show(_phase);
+    }
+  }
+
+  Future<void> _silence() async {
+    _brain.stop();
+    await Future.wait([_ear.cancel(), _mouth.stop()]);
+  }
+
+  Future<void> _halt(String? problem) async {
+    _newTurn();
+    _problem = problem;
+    _show(VoicePhase.paused);
+    await _silence();
+  }
+
+  /// Stops everything until a tap, for when the app leaves the screen.
+  Future<void> pause() async {
+    if (const {
+      VoicePhase.idle,
+      VoicePhase.paused,
+      VoicePhase.ended,
+    }.contains(_phase)) {
+      return;
+    }
+    await _halt(null);
+  }
+
+  Future<void> end() async {
+    if (_phase == VoicePhase.ended) return;
+    _newTurn();
+    _show(VoicePhase.ended);
+    await _silence();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    unawaited(end());
+    super.dispose();
+  }
+}
+
+class _DeviceEar implements VoiceEar {
+  final _speech = SpeechToText();
+  int _round = 0;
+  Timer? _timer;
+
+  @override
+  Future<void> listen({
+    required ValueChanged<String> onWords,
+    required void Function({String? problem}) onEnd,
+  }) async {
+    final round = ++_round;
+    void end({String? problem}) {
+      if (round != _round) return;
+      unawaited(cancel());
+      onEnd(problem: problem);
+    }
+
+    void endWithin(Duration wait) {
+      _timer?.cancel();
+      _timer = Timer(wait, end);
+    }
+
+    final available = await _openMic(_speech);
+    if (round != _round) return;
+    if (!available) {
+      final problem = await _micProblem(_speech);
+      return end(problem: problem);
+    }
+    _speech.errorListener = (error) {
+      final code = error.errorMsg;
+      const retry = {'error_busy', 'error_client', 'error_server_disconnected'};
+      end(
+        problem: _heardNothing(code) || retry.contains(code)
+            ? null
+            : _micError(code),
+      );
+    };
+    var opened = false, spoke = false;
+    _speech.statusListener = (status) {
+      if (round != _round) return;
+      if (status == SpeechToText.listeningStatus) {
+        opened = true;
+      } else if (status == SpeechToText.doneStatus && opened) {
+        end();
+      } else {
+        // The last words can follow the closed mic, and the previous turn's
+        // status can arrive before this one opens.
+        endWithin(const Duration(milliseconds: 2500));
+      }
+    };
+    endWithin(const Duration(seconds: 65));
+    await _speech.listen(
+      listenOptions: SpeechListenOptions(
+        listenMode: ListenMode.dictation,
+        listenFor: const Duration(minutes: 1),
+        pauseFor: const Duration(seconds: 8),
+      ),
+      onResult: (result) {
+        if (round != _round) return;
+        onWords(result.recognizedWords);
+        if (!spoke &&
+            result.recognizedWords.trim().isNotEmpty &&
+            _speech.isListening) {
+          spoke = true;
+          _speech.changePauseFor(const Duration(seconds: 2));
+        }
+      },
+    );
+  }
+
+  @override
+  Future<void> finish() async {
+    if (_speech.isListening) await _speech.stop();
+  }
+
+  @override
+  Future<void> cancel() async {
+    _round++;
+    _timer?.cancel();
+    // Dictation shares this plug-in; leave its listeners alone.
+    if (_speech.errorListener == null && _speech.statusListener == null) return;
+    _speech.errorListener = null;
+    _speech.statusListener = null;
+    try {
+      if (_speech.isAvailable) await _speech.cancel();
+    } catch (_) {
+      // Already closed.
+    }
+  }
+}
+
+/// Sends spoken turns through the chat, so any model works.
+class SessionBrain implements VoiceBrain {
+  SessionBrain(this.session);
+  final Session session;
+  bool _active = false, _stopped = false;
+
+  @override
+  Future<({String reply, String? error})> send(
+    String text,
+    ValueChanged<String> onReply,
+  ) async {
+    if (session.selected == null) {
+      return (reply: '', error: 'Choose a model in chat first.');
+    }
+    if (session.sending) {
+      return (reply: '', error: 'Wait for the current reply to finish.');
+    }
+    final before = session.turns.length;
+    var seen = '';
+    String reply() {
+      final last = session.turns.lastOrNull;
+      return session.turns.length > before && last?['role'] == 'assistant'
+          ? last!['text'] as String
+          : '';
+    }
+
+    void changed() {
+      // send() clears an earlier stop when it begins, so repeat it.
+      if (_stopped && session.sending) return session.stop();
+      final now = reply();
+      if (now == seen) return;
+      seen = now;
+      onReply(now);
+    }
+
+    _active = true;
+    _stopped = false;
+    session.addListener(changed);
+    try {
+      await session.send(text);
+    } finally {
+      _active = false;
+      session.removeListener(changed);
+    }
+    final done = reply();
+    return (
+      reply: done,
+      error:
+          session.error ??
+          (done.isEmpty && !_stopped
+              ? 'Couldn’t get a reply. Tap to try again.'
+              : null),
+    );
+  }
+
+  @override
+  void stop() {
+    if (!_active || _stopped) return;
+    _stopped = true;
+    if (session.sending) session.stop();
+  }
+}
+
+/// Hands-free voice chat with the selected model.
 class VoicePage extends StatefulWidget {
   const VoicePage({super.key, required this.session, required this.voice});
   final Session session;
@@ -713,79 +1249,113 @@ class VoicePage extends StatefulWidget {
 }
 
 class _VoicePageState extends State<VoicePage> {
-  final _draft = TextEditingController();
-  final _startTime = DateTime.now();
-  late final int _initialTurnCount;
-  Session get session => widget.session;
-  VoiceController get voice => widget.voice;
-  int get _turnCount => session.turns.length;
-  int get _voiceExchanges => ((session.turns.length - _initialTurnCount) / 2).ceil();
+  late final _conversation = VoiceConversation(
+    ear: _DeviceEar(),
+    mouth: widget.voice,
+    brain: SessionBrain(widget.session),
+  );
 
   @override
   void initState() {
     super.initState();
-    _initialTurnCount = session.turns.length;
+    unawaited(_begin());
   }
 
-  String get _reply {
-    final last = session.turns.lastOrNull;
-    return last?['role'] == 'assistant' ? last!['text'] : '';
-  }
-
-  Future<void> _submit() async {
-    final message = _draft.text.trim();
-    if (message.isEmpty ||
-        session.sending ||
-        voice.listening ||
-        session.selected == null) {
-      return;
-    }
-    FocusScope.of(context).unfocus();
-    unawaited(voice.stop());
-    final epoch = voice._epoch;
-    final turns = session.turns.length;
-    _draft.clear();
-    await session.send(message);
-    if (!mounted ||
-        !voice._current(epoch) ||
-        ModalRoute.of(context)?.isCurrent != true) {
-      return;
-    }
-    if (session.turns.length <= turns) {
-      _draft.text = message;
-      return;
-    }
-    if (session.error == null && _reply.isNotEmpty) await voice.read(_reply);
+  Future<void> _begin() async {
+    await widget.voice.stop();
+    await widget.voice.setSpeed(widget.session.speechSpeed);
+    if (mounted) await _conversation.start();
   }
 
   @override
   void dispose() {
-    unawaited(voice.stop());
-    _draft.dispose();
+    _conversation.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => VoiceConversationView(
+    conversation: _conversation,
+    title: widget.session.selected?.label ?? 'Voice',
+  );
+}
+
+class VoiceConversationView extends StatefulWidget {
+  const VoiceConversationView({
+    super.key,
+    required this.conversation,
+    required this.title,
+  });
+  final VoiceConversation conversation;
+  final String title;
+
+  @override
+  State<VoiceConversationView> createState() => _VoiceConversationViewState();
+}
+
+class _VoiceConversationViewState extends State<VoiceConversationView> {
+  final _clock = Stopwatch()..start();
+  late final AppLifecycleListener _lifecycle;
+  bool _closing = false;
+  VoiceConversation get talk => widget.conversation;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onHide: talk.pause);
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
     super.dispose();
   }
 
   Future<void> _close() async {
-    unawaited(voice.stop());
-    final duration = DateTime.now().difference(_startTime);
-    final exchanges = _voiceExchanges;
-    if (exchanges > 0 && mounted) {
-      await showDialog<int?>(
+    if (_closing) return;
+    _closing = true;
+    _clock.stop();
+    unawaited(talk.end());
+    final route = ModalRoute.of(context);
+    if (talk.exchanges > 0) {
+      await showDialog<void>(
         context: context,
         builder: (_) => VoiceSessionSummary(
-          duration: duration,
-          exchanges: exchanges,
+          duration: _clock.elapsed,
+          exchanges: talk.exchanges,
         ),
       );
     }
-    if (mounted) Navigator.pop(context);
+    if (mounted && (route?.isCurrent ?? false)) Navigator.pop(context);
   }
+
+  (String, String?) get _status => switch (talk.phase) {
+    VoicePhase.idle => ('Starting…', null),
+    VoicePhase.listening => (
+      'Listening…',
+      talk.hearing
+          ? 'Pause to send, or tap to send now'
+          : 'Go ahead, I’m listening',
+    ),
+    VoicePhase.thinking => ('Thinking…', 'Tap to interrupt'),
+    VoicePhase.speaking => ('Speaking…', 'Tap to interrupt'),
+    VoicePhase.muted => ('Muted', 'Tap to unmute'),
+    VoicePhase.paused => ('Paused', 'Tap to continue'),
+    VoicePhase.ended => ('Ended', null),
+  };
+
+  String get _action => switch (talk.phase) {
+    VoicePhase.listening => 'Send now',
+    VoicePhase.thinking || VoicePhase.speaking => 'Interrupt',
+    VoicePhase.muted => 'Unmute',
+    _ => 'Continue',
+  };
 
   @override
   Widget build(BuildContext context) => PopScope<void>(
     canPop: false,
     onPopInvokedWithResult: (popped, _) {
-      if (!popped) _close();
+      if (!popped) unawaited(_close());
     },
     child: Scaffold(
       body: SafeArea(
@@ -793,8 +1363,8 @@ class _VoicePageState extends State<VoicePage> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 620),
             child: ListenableBuilder(
-              listenable: Listenable.merge([session, voice, _draft]),
-              builder: (_, _) => _conversation(context),
+              listenable: talk,
+              builder: (context, _) => _body(context),
             ),
           ),
         ),
@@ -802,159 +1372,152 @@ class _VoicePageState extends State<VoicePage> {
     ),
   );
 
-  Widget _conversation(BuildContext context) {
+  Widget _body(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final listening = voice.listening;
-    final speaking = voice.speaking;
-    final busy = session.sending;
-    final selected = session.selected;
-    final status = listening
-        ? 'Listening…'
-        : busy
-        ? 'Responding…'
-        : speaking
-        ? 'Reading aloud'
-        : _draft.text.trim().isNotEmpty
-        ? 'Review your message'
-        : 'Tap the microphone to speak';
+    final (status, hint) = _status;
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(20, 8, 12, 8),
-          child: Row(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+          child: Column(
             children: [
-              Expanded(
-                child: Text(
-                  selected?.label ?? 'Choose a model in chat',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w600,
-                  ),
+              Text(
+                widget.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: colors.onSurface,
+                  fontSize: 17,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
-              IconButton.filledTonal(
-                tooltip: 'Close voice',
-                onPressed: () => Navigator.pop(context),
-                icon: const Icon(Icons.close, size: 22),
-              ),
+              _Elapsed(clock: _clock),
             ],
           ),
         ),
         Expanded(
-          child: Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (_turnCount > 0)
-                    _SessionStats(
-                      turnCount: _turnCount,
-                      startTime: _startTime,
-                      colors: colors,
-                    ),
-                  _VoiceOrb(active: listening || speaking),
-                  const SizedBox(height: 24),
-                  Semantics(
-                    liveRegion: true,
-                    child: Text(
-                      status,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w600,
-                        fontSize: 17,
-                      ),
-                    ),
-                  ),
-                  if (_reply.isNotEmpty) ...[
-                    const SizedBox(height: 12),
-                    SelectableText(
-                      _reply,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: colors.onSurfaceVariant,
-                        fontSize: 17,
-                        height: 1.42,
-                      ),
-                    ),
-                    if (!busy && !listening)
-                      IconButton(
-                        tooltip: speaking ? 'Stop reading' : 'Read reply aloud',
-                        icon: Icon(
-                          speaking
-                              ? Icons.stop_rounded
-                              : Icons.volume_up_outlined,
+          child: LayoutBuilder(
+            builder: (context, box) => SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: box.maxHeight),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const SizedBox(height: 20),
+                    Semantics(
+                      button: true,
+                      label: _action,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: talk.tap,
+                        child: Opacity(
+                          opacity:
+                              talk.phase == VoicePhase.muted ||
+                                  talk.phase == VoicePhase.paused
+                              ? .5
+                              : 1,
+                          child: _VoiceOrb(
+                            active:
+                                talk.phase == VoicePhase.listening ||
+                                talk.phase == VoicePhase.speaking,
+                          ),
                         ),
-                        onPressed: () => voice.read(_reply),
                       ),
-                  ],
-                  if (session.error != null)
-                    Text(
-                      session.error!,
-                      style: TextStyle(color: colors.error),
-                      textAlign: TextAlign.center,
                     ),
-                ],
+                    const SizedBox(height: 28),
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        status,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: colors.onSurface,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 17,
+                        ),
+                      ),
+                    ),
+                    if (hint != null)
+                      Text(
+                        hint,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: colors.onSurfaceVariant,
+                          fontSize: 14,
+                        ),
+                      ),
+                    if (talk.problem != null) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        talk.problem!,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: colors.error, fontSize: 15),
+                      ),
+                    ],
+                    if (talk.heard.isNotEmpty) ...[
+                      const SizedBox(height: 24),
+                      Text(
+                        talk.heard,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: colors.onSurfaceVariant,
+                          fontSize: 16,
+                          height: 1.4,
+                        ),
+                      ),
+                    ],
+                    if (talk.caption.isNotEmpty) ...[
+                      const SizedBox(height: 14),
+                      Text(
+                        talk.caption,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: colors.onSurface,
+                          fontSize: 18,
+                          height: 1.42,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 20),
+                  ],
+                ),
               ),
             ),
           ),
         ),
-        Container(
-          margin: const EdgeInsets.fromLTRB(18, 8, 18, 20),
-          padding: const EdgeInsets.all(5),
-          decoration: BoxDecoration(
-            color: colors.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(30),
-            border: Border.all(color: colors.outlineVariant, width: .6),
-          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 8, 24, 20),
           child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              IconButton.filled(
-                tooltip: listening ? 'Stop dictation' : 'Dictate message',
+              IconButton(
+                tooltip: talk.muted ? 'Unmute' : 'Mute',
+                isSelected: talk.muted,
+                onPressed: talk.toggleMute,
                 style: IconButton.styleFrom(
-                  backgroundColor: listening ? colors.error : _blue,
-                  foregroundColor: Colors.white,
+                  fixedSize: const Size.square(60),
+                  backgroundColor: talk.muted
+                      ? colors.onSurface
+                      : colors.surfaceContainerHigh,
+                  foregroundColor: talk.muted
+                      ? colors.surface
+                      : colors.onSurface,
                 ),
-                onPressed: busy
-                    ? null
-                    : () {
-                        FocusScope.of(context).unfocus();
-                        voice.dictate(_draft);
-                      },
                 icon: Icon(
-                  listening ? Icons.stop_rounded : Icons.mic_none_rounded,
+                  talk.muted ? Icons.mic_off_rounded : Icons.mic_rounded,
                 ),
               ),
-              Expanded(
-                child: TextField(
-                  controller: _draft,
-                  minLines: 1,
-                  maxLines: 3,
-                  readOnly: busy || listening,
-                  decoration: const InputDecoration(
-                    border: InputBorder.none,
-                    hintText: 'Your message',
-                    contentPadding: EdgeInsets.symmetric(horizontal: 8),
-                  ),
+              const SizedBox(width: 40),
+              IconButton(
+                tooltip: 'End voice',
+                onPressed: _close,
+                style: IconButton.styleFrom(
+                  fixedSize: const Size.square(60),
+                  backgroundColor: colors.error,
+                  foregroundColor: colors.onError,
                 ),
-              ),
-              IconButton.filled(
-                tooltip: busy ? 'Stop response' : 'Send message',
-                onPressed: busy
-                    ? () {
-                        unawaited(voice.stop());
-                        session.stop();
-                      }
-                    : listening ||
-                          selected == null ||
-                          _draft.text.trim().isEmpty
-                    ? null
-                    : _submit,
-                icon: Icon(
-                  busy ? Icons.stop_rounded : Icons.arrow_upward_rounded,
-                ),
+                icon: const Icon(Icons.close_rounded),
               ),
             ],
           ),
@@ -964,96 +1527,50 @@ class _VoicePageState extends State<VoicePage> {
   }
 }
 
-class _SessionStats extends StatefulWidget {
-  const _SessionStats({
-    required this.turnCount,
-    required this.startTime,
-    required this.colors,
-  });
-  final int turnCount;
-  final DateTime startTime;
-  final ColorScheme colors;
+class _Elapsed extends StatefulWidget {
+  const _Elapsed({required this.clock});
+  final Stopwatch clock;
 
   @override
-  State<_SessionStats> createState() => _SessionStatsState();
+  State<_Elapsed> createState() => _ElapsedState();
 }
 
-class _SessionStatsState extends State<_SessionStats> {
-  late Timer _timer;
+class _ElapsedState extends State<_Elapsed> {
+  late final _tick = Timer.periodic(
+    const Duration(seconds: 1),
+    (_) => setState(() {}),
+  );
 
   @override
   void initState() {
     super.initState();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
-    });
+    _tick;
   }
 
   @override
   void dispose() {
-    _timer.cancel();
+    _tick.cancel();
     super.dispose();
   }
 
-  String _formatDuration(Duration d) {
-    final minutes = d.inMinutes;
-    final seconds = d.inSeconds % 60;
-    if (minutes == 0) return '${seconds}s';
-    return '${minutes}m ${seconds}s';
-  }
-
   @override
-  Widget build(BuildContext context) {
-    final duration = DateTime.now().difference(widget.startTime);
-    final exchanges = (widget.turnCount / 2).ceil();
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 24),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-        decoration: BoxDecoration(
-          color: widget.colors.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.chat_outlined,
-              size: 16,
-              color: widget.colors.onSurface.withValues(alpha: .6),
-            ),
-            const SizedBox(width: 6),
-            Text(
-              '$exchanges ${exchanges == 1 ? 'exchange' : 'exchanges'}',
-              style: TextStyle(
-                fontSize: 13,
-                color: widget.colors.onSurface.withValues(alpha: .7),
-              ),
-            ),
-            const SizedBox(width: 16),
-            Icon(
-              Icons.timer_outlined,
-              size: 16,
-              color: widget.colors.onSurface.withValues(alpha: .6),
-            ),
-            const SizedBox(width: 6),
-            Text(
-              _formatDuration(duration),
-              style: TextStyle(
-                fontSize: 13,
-                color: widget.colors.onSurface.withValues(alpha: .7),
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-            ),
-          ],
-        ),
+  Widget build(BuildContext context) => ExcludeSemantics(
+    child: Text(
+      _clockText(widget.clock.elapsed),
+      style: TextStyle(
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
+        fontSize: 13,
+        fontFeatures: const [FontFeature.tabularFigures()],
       ),
-    );
-  }
+    ),
+  );
 }
 
-/// End-of-session summary dialog with optional rating.
-class VoiceSessionSummary extends StatefulWidget {
+String _clockText(Duration d) =>
+    '${d.inMinutes}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
+
+/// Shown once when a voice session with at least one reply ends.
+class VoiceSessionSummary extends StatelessWidget {
   const VoiceSessionSummary({
     super.key,
     required this.duration,
@@ -1063,71 +1580,18 @@ class VoiceSessionSummary extends StatefulWidget {
   final int exchanges;
 
   @override
-  State<VoiceSessionSummary> createState() => _VoiceSessionSummaryState();
-}
-
-class _VoiceSessionSummaryState extends State<VoiceSessionSummary> {
-  int? _rating;
-
-  String _formatDuration(Duration d) {
-    final minutes = d.inMinutes;
-    final seconds = d.inSeconds % 60;
-    if (minutes == 0) return '$seconds seconds';
-    if (seconds == 0) return '$minutes ${minutes == 1 ? 'minute' : 'minutes'}';
-    return '$minutes:${seconds.toString().padLeft(2, '0')}';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return AlertDialog(
-      title: const Text('Voice session ended'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.timer_outlined, size: 20, color: colors.onSurfaceVariant),
-              const SizedBox(width: 8),
-              Text(_formatDuration(widget.duration)),
-              const SizedBox(width: 24),
-              Icon(Icons.chat_outlined, size: 20, color: colors.onSurfaceVariant),
-              const SizedBox(width: 8),
-              Text('${widget.exchanges} ${widget.exchanges == 1 ? 'exchange' : 'exchanges'}'),
-            ],
-          ),
-          const SizedBox(height: 20),
-          Text(
-            'How was this session?',
-            style: TextStyle(
-              fontSize: 14,
-              color: colors.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              for (var i = 1; i <= 5; i++)
-                IconButton(
-                  icon: Icon(
-                    i <= (_rating ?? 0) ? Icons.star_rounded : Icons.star_outline_rounded,
-                    color: i <= (_rating ?? 0) ? Colors.amber : colors.outlineVariant,
-                    size: 32,
-                  ),
-                  onPressed: () => setState(() => _rating = _rating == i ? null : i),
-                ),
-            ],
-          ),
-        ],
+  Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
+    title: const Text('Voice session ended'),
+    content: Text(
+      '${_clockText(duration)} · $exchanges '
+      '${exchanges == 1 ? 'reply' : 'replies'}',
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Done'),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context, _rating),
-          child: Text(_rating == null ? 'Skip' : 'Done'),
-        ),
-      ],
-    );
-  }
+    ],
+  );
 }
