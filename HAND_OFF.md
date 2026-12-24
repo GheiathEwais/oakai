@@ -1,34 +1,49 @@
 # Oakai handoff
 
-Updated 2026-12-21 at 17:20 MST (commit a837d6d, pushed). Open this checkout in VS Code and use [CHECKPOINT.md](CHECKPOINT.md) as the status ledger for the six acceptance steps in the owner's project plan. The local planning documents are reference material and stay outside the public repository. Setup, GitHub access and Firebase are active.
+Updated 2026-12-24 at 11:05 MST. Application code is at c4822f5 on main, pushed to [GheiathEwais/oakai](https://github.com/GheiathEwais/oakai). [TASKS.md](TASKS.md) is the feature tracker (built, known problems, and Groups A–D). [CHECKPOINT.md](CHECKPOINT.md) is the evidence for the six plan steps. Update both when a task changes state.
 
-## Resume here
+## Where things stand
 
-**Trackers.** [TASKS.md](TASKS.md) is the feature tracker: what is built, plus Groups A–D of remaining work with IDs, states and acceptance. [CHECKPOINT.md](CHECKPOINT.md) is the evidence log for the six plan steps. Update both when a task changes state. As of 18:22 MST the owner is setting up an image model and web search for Group B. A1–A3 (find in chat, photos, PDFs) are verified on Android with web pending. At 19:15 the gateway gained dynamic per-capability model selection and /api/image and /api/speech (see TASKS.md Group B); owner-key spend is tracked in the private cloud-reservations.json (US$0.113 of US$1). Provider docs are reachable through the MCP servers in .mcp.json; in a session where they are not loaded, a small HTTP MCP client works. Next: real-time voice, the image gallery, then A4. The Bedrock QA tally is 6 calls, since the test user's connection skips the spend ledger.
+- **Working on the Android emulator:** chat, photos, PDFs, projects, Library and notes, custom instructions, AI setup, LM Studio listing, background downloads.
+- **Built but not proven:** speech in hands-free voice, OpenAI live voice, natural Read aloud, the image sheet, photo crop, archive reader. Voice needs a physical phone.
+- **Not started:** web search, deep research, saved memories, answer versions and citations, project sources, advanced image editing, all of Group C, and Group D.
+- **Nothing is in progress.** The three agent branches are merged. Their worktrees under .claude/worktrees hold no unique source and can be removed when the owner agrees (about 7.4 GB).
 
-**December 21 afternoon.** The owner withdrew the earlier report of a failed LM Studio send from the installed APK because LM Studio now works. The owner approved two additional short local emulator prompts only. Keep the PC gateway private. Compare the rebuilt mobile screens against 016, 018–021, 182, 420–421 and 424 before claiming visual parity.
+## Do next
 
-**16:35 MST update.** See the dated ledger entries in [CHECKPOINT.md](CHECKPOINT.md). The cleartext policy was ruled out, the emulator reaches the LAN LM Studio host directly, and the mid-screen header bug is fixed. The working tree (0.2.0+2) is not committed. Both approved emulator prompts are still unused. The header fix is verified on the emulator with the disposable test user signed in; see the CHECKPOINT test-accounts section. At 17:12 the new journeys were checked on the emulator with Bedrock; see the CHECKPOINT table. Next: repeat them in Chrome, then commit once the owner approves. The test user's local chats, the QA Bedrock connection and /sdcard/Download/oakai-qa-note.md remain on the emulator.
+1. Install build/app/outputs/flutter-apk/app-debug.apk on the owner's phone and check hands-free voice, dictation and read aloud there. Go through the owner's 12-23 feedback at the same time.
+2. Check the web build at http://localhost:7357, starting with A1–A3 and A10, which only need the web to be complete.
+3. Fix the known problems in TASKS.md. Numbers 1 and 2 need an owner decision on cost.
+4. Build web search (B3). It also makes the Search switch useful and opens the way to deep research.
+5. Finish the Group A gaps: project sources and project-only memory, saved memories, answer versions and citations, voice language and rating.
 
-1. Check the working tree and compare main with [GheiathEwais/oakai](https://github.com/GheiathEwais/oakai). Use the GheiathEwais GitHub identity. Keep the existing Android and web registrations.
-2. Follow [README.md](README.md) for the two builds and [server setup](server/README.md) for private configuration. On a configured machine first check http://localhost:7357. If the server is stopped, run `npm --prefix server start` in the repository root. Rebuild the web release after source edits. Repeat `adb reverse tcp:7357 tcp:7357` when reconnecting an Android development device.
-3. The next hardware gate is a physical Android device. Use it to check memory use, import, model loading, stop, and offline generation. Test interrupted transfers and network loss separately. The desktop emulator establishes functionality only. Keep the offline browser check scoped to an already loaded app and runtime.
-4. Continue with the outstanding checks in the ledger. Prioritize failed connection recovery, actual file and tool permission tests, and safe transfer resume. Preserve new local conversations as device-only until explicit opt-in.
+## Waiting for the owner
 
-## Last verified run
+- Reply length limit and spending allowance for cloud chats on the owner's keys.
+- Approval for one short paid live voice session (US$0.05 a minute plus the backend model; owner-key sessions stop at five minutes).
+- Whether age and identity checks (010–011, 435–444) and video contribution consent (170) are out of scope.
+- Group C decisions: hosting, email, push notifications, sign-in providers.
+- An uncommitted change to .mcp.json removes the Anthropic docs server. It was not made in this work and was left alone.
 
-The code at de139a9 passed both builds. The gateway was running at http://localhost:7357 after reloading the replacement Gemini key. No previous test accounts or emulator session should be reused. The last recorded test outcomes and cleanup are in the ledger. On the development PC the private .config/oakai folder under the user profile contains qa-oakai-agent.png and qa-oakai-synced.png as local visual evidence.
+## Start up
+
+1. Private settings, including .env, are in the .config/oakai folder under the user profile. Never commit or print them.
+2. Run `npm --prefix server start` in the repository root if http://localhost:7357 does not answer. Restart it after changing anything in server/.
+3. Reconnect Android with `adb reverse tcp:7357 tcp:7357`. Rebuild the web release after source edits. Commands are in [README.md](README.md).
+4. The disposable test user and qa-mobbin.py in the private folder drive the emulator.
 
 ## Current implementation
 
-- One Firebase project, oakai-app, supports email/password sign-in, private profiles and avatars, per-user chats, agents and preferences. Android uses app.oakai.android. Only the configured owner UID sees development connections from the private environment. Other users manage their own connections. Cloud keys are encrypted on the local Windows gateway with a user-bound DPAPI key. Preserve the key.
-- The gateway runs Node.js ES modules. It reads the private environment on startup. The replacement Gemini key passed a live check and the gateway was restarted. User credentials, the Admin SDK file, client Firebase configuration, downloaded weights, test fixtures and Mobbin exports stay out of version control.
-- The Android picker uses an app-owned channel and streams 256 KiB chunks on a worker. The previous whole-file picker crashed while importing the 105 MB model. Retain this regression test. GGUF files use native app storage on Android and browser origin-private storage on the web. Matching model bytes under the same user reconnect a saved agent or opted-in chat on another device. No weights are transferred by sync.
-- Direct LM Studio connections use the account, normalized origin and connection name to match devices. Configure the same name and server on each device with a local token. The owner's private connection uses the loopback gateway. The tested LAN endpoint is unencrypted and was explicitly trusted by the owner.
-- Temporary chats remain in memory only within Oakai. The chosen provider still receives their content. Saved agents and their reference files sync independently. Local branches require their own sync decision. Missing configured models require explicit repair or selection.
+- One Firebase project, oakai-app, holds sign-in, profiles, chats, agents, projects and preferences. Only the configured owner UID sees connections from the private environment. Other users add their own. Cloud keys are encrypted on the local Windows gateway with a DPAPI-protected key; preserve that key.
+- Firestore rules in the repository match the live ones as of 12-24. Project documents store `updated` as whole milliseconds; the rules reject timestamps and unlisted fields.
+- Tool overrides live in users/{uid}/settings/tools, which only the gateway writes. Older values in settings/ai are still read until one is changed.
+- Local-model chats save to the account by default (owner decision, 12-24). The switch is in AI setup › Local models. Temporary chats are never saved. Notes and folders stay on the device.
+- Android downloads use the system DownloadManager and are verified by size and SHA-256 when the app next opens. A retry starts again from zero. GGUF files never sync.
+- Live voice uses POST /v1/live/sessions with a gpt-live model. For owner keys the gateway follows the session, ends it after five minutes and settles the ledger to the reported time.
+- The Android file picker streams 256 KiB chunks on a worker. Do not return to whole-file loading, which crashed on large models.
 
 ## Authorization and recovery
 
-The owner authorized GitHub sync, two direct LM Studio test prompts, and GGUF tests. The two LM Studio prompts have been used. The development limits are US$1 for the approved Bedrock profile and a separate combined US$1 for OpenAI, Anthropic and Gemini. The initial Gemini attempt, its retry and the one new-key prompt have all been used. Actual charges were not retrieved. Obtain authorization for further paid probes or additional LM Studio prompts. Do not deploy publicly or enable new services without approval.
+Approved: GitHub pushes of this work, the 12-24 rules deployment, and Bedrock Haiku for QA within US$1 (9 QA calls so far). OpenAI, Anthropic and Gemini share a separate US$1 cap; US$0.113 is used. Ask before other paid tests, LM Studio prompts, further rule deployments, new services or any public deployment.
 
-The last checkpoint before these fixes is 46422cd. For comparison, open that revision in a separate worktree and regenerate the ignored configuration. That revision contains the Android large-file picker issue. Do not use it to import large models. Preserve current access rules and user data. There is no deployed release to roll back.
+To undo the rules change, deploy live-firestore-before-2026-12-24.rules from the private folder; projects and custom instructions will then stop saving. The last commit before the 12-24 repairs is b68eea6. There is no deployed release to roll back.

@@ -1,17 +1,35 @@
 # Oakai checkpoint
 
-Updated 2026-12-21 at 17:20 MST. Application commit a837d6d (0.2.0+2); its new chat journeys are verified on the Android emulator only, not yet in Chrome. This is the status ledger for the six project-plan steps. The development build works on the Android emulator and in Chrome. A production release remains unapproved. Engineering owns implementation and checks. The owner controls external credentials, device access and any spending or deployment changes.
+Updated 2026-12-24 at 11:05 MST, application commit c4822f5 (0.2.0+2). This is the evidence ledger for the six project-plan steps; [TASKS.md](TASKS.md) tracks features. The development build works on the Android emulator. Chrome was last checked on 12-21, with an older build. A production release remains unapproved. Engineering owns implementation and checks. The owner controls external credentials, device access and any spending or deployment changes.
 
 | ID | State | Verified evidence | Remaining gate |
 | --- | --- | --- | --- |
-| 01 Access | Verified for development | One Firebase project, email/password authentication, private profiles and avatars, profile sync across Chrome, Android and Edge. Anonymous and second-user reads and writes denied on the tested paths. | Keep secrets out of Git and use separate production credential management before hosting. |
-| 02 First working chat | Core flow verified | Android sent a real prompt to GPT-OSS 20B through LM Studio. Firestore held zero chats before opt-in and one chat with two messages after sync. Chrome reopened it, sent the second prompt and received the expected reply. Firestore held four ordered messages and Android showed each reply once. A second user could not read that thread. | Test interrupted remote streaming, lost connections, revoked provider keys and reconnect behavior on target hardware. |
-| 03 Connections and agents | Partial | Bedrock, LM Studio, OpenAI, direct Anthropic and Gemini returned text in live adapter tests. A GGUF agent saved in Chrome with local time enabled appeared on Android and generated a reply there. A second user was denied access to the agent. With the model absent, Chrome displayed recovery instructions and opened AI settings. | Check key rotation for each provider, multiple accounts per provider, agent file permissions and further allowed tools. Agent references currently support three UTF-8 text or Markdown files totaling 24 KiB. |
-| 04 Local inference | Verified on emulator and browser | Imported the same model on Android and web. Browser search, variant filtering and verified download from Hugging Face passed. Chrome generated a fresh reply and continued a branch offline with the runtime loaded. Zero Oakai chat API calls during local generation. The Android emulator imported the large file, generated text and reopened the local chat after APK upgrade. | Physical Android hardware, offline cold start, download resume, gated repositories, split models, further model formats and memory limits remain unverified or unsupported. |
-| 05 Chat workflows | Partial | Search includes message content. Chrome found a branch using text unique to its follow-up. Branch and temporary replies worked on both platforms. Temporary messages were absent from history. Model picker, pin, rename, archive, delete, copy and regenerate are implemented. | Broader ChatGPT journeys include chat attachments, projects, sharing, personalization, appearance and advanced services. See the original project plan for scope. |
-| 06 Release checks | Development build only | Flutter analysis, Android debug, web release with local runtime assets, browser bridge integrity and 10 Node tests passed. | No physical-phone, signed release, hosted service, iOS, production credential or full accessibility acceptance. |
+| 01 Access | Verified for development | One Firebase project, email/password sign-in, private profiles, sync across Chrome, Android and Edge. Rules deployed 12-24 10:46 and read back identical to the repository; nine access checks passed, including another user's data, wrong types and signed-out access. | Separate production credentials. A per-user spending limit. |
+| 02 First working chat | Core flow verified 12-21 | Android and Chrome shared one synced conversation, each reply appeared once, and a second user could not read it. Bedrock streaming checked again on Android 12-24. | Interrupted streaming, lost connection, revoked key and reconnect. Repeat the cross-device check on the current build. |
+| 03 Connections and agents | Partial | All five provider types returned text (12-21). Agents synced across devices and were denied to a second user. LM Studio management lists real models (12-24). | Key rotation per provider, two accounts on one provider, agent file permissions, a denied-tool test. LM Studio load, unload and download against a real server. The only agent tool is local time. |
+| 04 Local inference | Verified on emulator and browser | Import, verified download and offline replies on Android and Chrome (12-21). A Hugging Face download finished after the app process was killed, and the model then replied (12-24). | Physical Android hardware, offline cold start, network loss during a download, gated and split models, memory limits. |
+| 05 Chat workflows | Partial | See the 12-24 table below and TASKS.md. | 0 of 36 tracked tasks are fully verified. Web checks, voice on a phone, and the missing features in TASKS.md. |
+| 06 Release checks | Development build only | 96 app tests and 24 server tests pass; the analyzer reports no errors or warnings (10 info notes). Debug APK and web release built 12-24. | Release signing, hosting with HTTPS, production key storage, account deletion, automated checks, accessibility, physical-phone and iOS acceptance. |
 
-## Evidence and limits
+## Check of the current build, Android emulator (2026-12-24, 10:47–11:02 MST)
+
+Disposable test user, Bedrock Haiku, dark theme unless noted. Screenshots are qa-24-*.png in the private .config/oakai folder.
+
+| Journey | Result |
+| --- | --- |
+| Projects | Created with instructions; a chat inside it followed them; the index showed one chat; deletion named and removed that chat. Verified. |
+| Sidebar | Long-press preview, chat actions and Pinned. Verified. |
+| Library and notes | List view shows notes and documents. Undo and redo of typing and of an accepted AI revision. Saved note listed. Verified. |
+| Custom instructions | Saved, reloaded and followed in a new chat. Verified. |
+| Waiting indicator and tables | Shown while waiting; a wide table scrolls and is readable in dark and light. Verified. |
+| AI setup | Hub and local-model pages. Verified. |
+| LM Studio manager | Listed 15 models from a real server. Nothing was loaded, unloaded or downloaded there. |
+| Background download | A 97 MiB model finished after the app process was killed, and it generated a reply. Verified. |
+| Hands-free voice | Opens, listens, keeps the screen on, releases it on exit. Speech not tested: no microphone input on the emulator. |
+
+Not checked: the web build in a browser, a physical phone, OpenAI live voice (a paid session), natural Read aloud, the image sheet, a rejected photo, photo crop, archive reader, folders on screen, and saving an edited project.
+
+## Earlier evidence and limits (2026-12-21)
 
 - The managed PC gateway and direct LAN paths now give separate error feedback in the APK (working tree). The development PC received HTTP 200 from both LM Studio model endpoints with the configured GPT-OSS 20B instance loaded. The prior emulator evidence does not establish that the installed phone works.
 - 2026-12-21 16:35 MST, uncommitted working tree on e479bbd (0.2.0+2: LM Studio diagnostics, device default model, ratings, chat documents, voice, history search, theme, sharing). `flutter analyze` clean, `flutter test` 10/10, `npm --prefix server test` 10/10, gateway HTTP 200. These checks do not verify the new UI journeys.
@@ -49,6 +67,8 @@ Not checked this round: the same journeys in a browser (web release rebuilt; gat
 
 - Spend-tracking gap (17:55 MST): user-created connections that reuse the owner's Bedrock key bypass `reserveTest`, so the ledger file undercounts. Calls by the QA user are tallied in TASKS.md. Before hosting, a per-user spend cap is needed for all connections.
 
-## Test accounts and private records (reviewed 16:45 MST)
+## Test accounts and private records (reviewed 2026-12-21 16:45 MST)
 
 Firebase Auth holds two accounts: the owner and one disposable test user, oakai05cb6e7ce104@example.com, created 2026-12-21 14:55 MST. That user has no Firestore documents and no Storage objects. It is currently signed in on the emulator. Its credential is in the private qa-mobbin-account.json, and `node qa-mobbin-auth.mjs delete`, run from the repository root, removes the account, its data and the credential file. The two test users from the morning run were already deleted, as recorded above. The private folder also holds `.env` (all provider fields set except KMS, AWS profile and HF repo/file), the Admin SDK file, the DPAPI provider key, the web config, the initial and profile-only rule snapshots, the SmolLM2 GGUF, Oakai.bundle (main at e479bbd), the Bedrock reservation counter (1 call, 3522 micro-USD reserved) and QA screenshots.
+
+Update 2026-12-24: the same test user now has a Firestore personalization document, synced test chats and the "QA Bedrock" connection. The emulator also holds one 97 MiB test model and a "QA note". The test LM Studio connection, the test project and the test instructions were removed. The rules that were live before the 12-24 deployment are saved as live-firestore-before-2026-12-24.rules in the private folder.

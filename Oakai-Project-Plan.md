@@ -13,6 +13,9 @@ Local checks found Flutter 3.50.3, Dart 3.14.3, Android SDK and NDK, a 2 GB Andr
 
 The owner's development settings are in `%USERPROFILE%\.config\oakai\.env` outside Git. This private plaintext file is for local setup and authorized testing only. Never bundle it in Flutter, publish it, or use its development credentials as a fallback for other users. Read only the required fields, treat blank settings as unavailable and keep paid tests disabled until a budget is authorized. No app is wired to this file yet.
 
+**Owner decision, 2026-12-24**  
+Local-model chats sync to the user's account by default, with a setting to keep new ones on the device. This replaces the per-chat opt-in described in this plan. The model still runs locally, and model files and LAN credentials never sync. Current status is in [TASKS.md](TASKS.md) and [CHECKPOINT.md](CHECKPOINT.md).
+
 **First acceptance test**  
 Sign in with a real Firebase development account. In Settings, connect the selected provider, check access and choose a real model. Send a prompt on Android, see incremental text, then open the same conversation on the web and reply. Return to Android and see the reply exactly once. A second user must be unable to read either the conversation or the connection. Repeat with cancellation, a lost connection and revoked access. A screenshot, successful compilation or model list alone does not pass this test.
 
@@ -52,7 +55,7 @@ The references are the ChatGPT iOS November 2026 and OpenAI Platform Web April 2
 
 1. Only the authenticated owner can see a connection's display metadata. A secret is write-only from the app. On the server, use a fixed destination per cloud provider and decrypt a credential only to handle an authorized request. Exclude credentials, message content and document text from diagnostics.
 2. Scope threads, messages, agents, files and settings by authenticated user ID within the shared project. Deny access by default in [Firestore rules](https://firebase.google.com/docs/firestore/security/rules-conditions). [Server SDKs bypass those rules](https://firebase.google.com/docs/firestore/security/get-started), so the service must separately check ownership on every operation. Test direct client and server access using two distinct users in that project. A user must never be able to make requests with another user's connection.
-3. LM Studio calls go directly to the configured host on the user's network. Downloaded GGUF inference runs on the device. Keep LAN credentials, model files and unsynced chat records out of Firebase. A local chat stays in separate local storage. Syncing one chat requires an explicit preview of what will upload, including attachments. Other conversations remain local.
+3. LM Studio calls go directly to the configured host on the user's network. Downloaded GGUF inference runs on the device. Keep LAN credentials, model files and unsynced chat records out of Firebase. Local-model chats sync by default (owner decision, 2026-12-24). With the device-only setting on, new local chats stay in separate local storage, and uploading one requires an explicit preview of what will upload, including attachments.
 4. Show a privacy warning before sending local material to a cloud model or network tool. A synced agent may reference a device-specific model. On a second device, ask the user to bind a compatible local model. Never substitute a cloud model automatically.
 5. Use stable message IDs to prevent duplicate turns on reconnection. Preserve stopped or failed generations with an explicit state. Prevent retries from creating duplicate paid requests. On sign-out, isolate caches and stop active listeners. On deletion, remove owned files and secret references along with the record.
 
