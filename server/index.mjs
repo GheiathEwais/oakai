@@ -7,9 +7,11 @@ import { once } from 'node:events';
 import { initializeApp, cert } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
-import { env, check, lm, aws, listLocal, streamLocal, openSecret, seal, reserveTest, reserveCloud } from './local.mjs';
+import { env, check, lm, aws, listLocal, streamLocal, openSecret, seal, reserveTest, reserveCloud, usesOwnerKey } from './local.mjs';
 import { listBedrock, streamBedrock, generateBedrockImage } from './bedrock.mjs';
-import { cloudDefaults, listCloud, streamCloud, generateImage, synthesizeSpeech } from './cloud.mjs';
+import { cloudDefaults, listCloud, streamCloud, generateImage, synthesizeSpeech, createLiveSession, cloudHeaders } from './cloud.mjs';
+import { LIVE_MODEL, LIVE_RESERVE, LIVE_SECONDS, liveRequest, readLiveSession, superviseLive } from './live.mjs';
+import { OVERRIDE_KINDS, mergeOverrides } from './overrides.mjs';
 import { pickTools } from './catalog.mjs';
 import { SHAPES, MAX_SPEECH_CHARS } from './media.mjs';
 import { MAX_BODY_BYTES, MAX_IMAGES_PER_CHAT, parseImages } from './images.mjs';
@@ -119,10 +121,33 @@ async function toolFor(uid,kind,preferId,overrideId,signal){
   check(false,'NO_TOOL');
 }
 const OPENAI_IMAGE_PRICE={text:5,image:8,output:30}; // micro-USD per token
-// Read user's tool overrides from Firestore settings.
+// Overrides have their own server-written document. They used to share
+// settings/ai, which the app replaces whenever a model preference changes.
+const settingsDoc=(uid,name)=>db.collection('users').doc(uid).collection('settings').doc(name);
+const toolSettings=uid=>settingsDoc(uid,'tools');
 async function getToolOverrides(uid){
-  const snap=await db.collection('users').doc(uid).collection('settings').doc('ai').get();
-  return snap.data()?.toolOverrides||{};
+  const own=await toolSettings(uid).get();
+  if(own.exists)return own.data().toolOverrides||{};
+  return (await settingsDoc(uid,'ai').get()).data()?.toolOverrides||{};
+}
+// Creates a GPT-Live WebRTC session for real-time voice.
+async function live(uid,body,signal,res){
+  const overrides=await getToolOverrides(uid);
+  const {config,model:saved}=await toolFor(uid,'live',body.connectionId,overrides.live,signal);
+  check(config.type==='openai','NO_TOOL');
+  // Connections saved before GPT-Live support still list a Realtime model.
+  let model=saved;
+  if(!LIVE_MODEL.test(model)){
+    const meta=await describe(config,signal);
+    if(!config.managed)await vault(uid).doc(config.id).update({models:meta.models,tools:meta.tools});
+    model=meta.tools.live??'';
+  }
+  const request=liveRequest(model,body);
+  const settle=reserveCloud(config,LIVE_RESERVE);
+  const session=readLiveSession(await createLiveSession(config,request,signal));
+  const limited=usesOwnerKey(config);
+  if(limited)superviseLive({id:session.id,headers:cloudHeaders(config),settle});
+  reply(res,200,{sessionId:session.id,sdp:session.sdp,model,connectionId:config.id,...(limited?{maxSeconds:LIVE_SECONDS}:{})});
 }
 async function image(uid,body,signal,res){
   const {connectionId,prompt,images:sources,shape='square',style}=body;
@@ -274,69 +299,17 @@ async function api(req,res,path,signal) {
     return reply(res,200,meta);
   }
   if(path==='/api/tool-overrides') {
-    // Save explicit tool connection overrides: {image:'conn-id',speech:'conn-id',...}
-    const overrides={};
-    for(const kind of ['image','speech','live','video']){
-      const id=data[kind];
-      if(id===null)continue; // null clears the override
-      if(id===undefined)continue; // undefined keeps existing
-      if(typeof id!=='string'||id.length>64)check(false,'BAD_REQUEST');
-      if(id.length>0){
-        // Validate the connection exists and supports media tools
-        const config=await lookup(uid,id).catch(()=>null);
-        check(config&&['openai','gemini'].includes(config.type),'NO_CONNECTION');
-      }
-      overrides[kind]=id||null; // empty string also clears
+    // Save explicit tool connection overrides: {image:'conn-id',speech:null,...}
+    const next=mergeOverrides(await getToolOverrides(uid),data);
+    for(const kind of OVERRIDE_KINDS){
+      if(!data[kind])continue;
+      const config=await lookup(uid,data[kind]).catch(()=>null);
+      check(config&&['openai','gemini'].includes(config.type),'NO_CONNECTION');
     }
-    const ref=db.collection('users').doc(uid).collection('settings').doc('ai');
-    const current=(await ref.get()).data()?.toolOverrides||{};
-    const next={...current};
-    for(const [k,v] of Object.entries(overrides)){
-      if(v===null)delete next[k];
-      else next[k]=v;
-    }
-    await ref.set({toolOverrides:next},{merge:true});
+    await toolSettings(uid).set({toolOverrides:next});
     return reply(res,200,{toolOverrides:next});
   }
-  if(path==='/api/live/session') {
-    // Create a GPT-Live WebRTC session for real-time voice.
-    const {connectionId,sdp,voice='cedar'}=data;
-    check(typeof sdp==='string'&&sdp.trim().length>100,'INVALID_SDP');
-    const overrides=await getToolOverrides(uid);
-    const {config}=await toolFor(uid,'live',connectionId,overrides.live,signal);
-    check(config.type==='openai','NO_TOOL'); // Only OpenAI supports GPT-Live currently
-    const session={
-      model:'gpt-live-1.2',
-      speech_eagerness:'medium',
-      audio:{output:{voice}},
-      delegation:{
-        type:'responses',
-        responses:{
-          parallel_tool_calls:false,
-          model:'gpt-6-luna',
-          reasoning:{effort:'medium'},
-          tools:[{type:'web_search'}]
-        }
-      }
-    };
-    const liveRes=await fetch('https://api.openai.com/v1/live/sessions',{
-      method:'POST',
-      headers:{
-        'Authorization':`Bearer ${unseal(config.box,uid+'/'+config.id)}`,
-        'Content-Type':'application/json'
-      },
-      body:JSON.stringify({session,transport:{type:'webrtc',sdp}}),
-      signal
-    });
-    const result=await liveRes.json();
-    check(liveRes.ok,result.error?.message||'LIVE_SESSION_FAILED');
-    return reply(res,200,{
-      sessionId:result.id,
-      sdp:result.transport?.sdp,
-      model:session.model,
-      connectionId:config.id
-    });
-  }
+  if(path==='/api/live/session')return live(uid,data,signal,res);
   reply(res,404,{error:'NOT_FOUND'});
 }
 const server=createServer(async(req,res)=>{

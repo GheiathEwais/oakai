@@ -132,6 +132,7 @@ class _ChatViewState extends State<ChatView>
         !s.sending &&
         s.error == null &&
         s.autoReadResponses &&
+        s.voiceEnabled &&
         s.turns.isNotEmpty &&
         ModalRoute.of(context)?.isCurrent == true) {
       final last = s.turns.last;
@@ -366,7 +367,7 @@ class _ChatViewState extends State<ChatView>
             builder: (ctx) => AlertDialog(
               title: const Text('Use device speech services?'),
               content: const Text(
-                'Your device or browser may send audio and reply text to its speech service, even in a local chat. Review your words before sending them to your model.',
+                'Your device or browser may send audio and reply text to its speech service, even in a local chat. In voice chat, what you say is sent to your model as soon as you pause. With dictation you can review the text first.',
               ),
               actions: [
                 TextButton(
@@ -847,7 +848,11 @@ class _ChatViewState extends State<ChatView>
         } else {
           await Navigator.push(
             context,
-            MaterialPageRoute(builder: (_) => LiveVoicePage(gateway: s.gateway)),
+            MaterialPageRoute(builder: (_) => LiveVoicePage(
+                gateway: s.gateway,
+                connectionId: s.tool('live')!.connection['id'] as String,
+                search: s.searchEnabled,
+              )),
           );
         }
     }
@@ -1100,7 +1105,7 @@ class _ChatViewState extends State<ChatView>
                   drawer(false);
                   final result = await Navigator.push<Data>(
                     context,
-                    MaterialPageRoute(builder: (_) => ProjectsPage(user: widget.user)),
+                    MaterialPageRoute(builder: (_) => ProjectsPage(session: s)),
                   );
                   if (result != null && mounted) {
                     final action = result['action'] as String?;
@@ -1221,6 +1226,12 @@ class _ChatViewState extends State<ChatView>
                     ),
                   ),
                   IconButton(
+                    tooltip: 'Chat options',
+                    icon: const Icon(C.ellipsis),
+                    onPressed: () => Navigator.pop(ctx, false),
+                  ),
+                  IconButton(
+                    tooltip: 'Close',
                     icon: const Icon(Icons.close_rounded),
                     onPressed: () => Navigator.pop(ctx),
                   ),
@@ -1296,7 +1307,8 @@ class _ChatViewState extends State<ChatView>
         ),
       ),
     );
-    if (open == true && mounted) openChat(c);
+    if (!mounted || open == null) return;
+    open ? openChat(c) : await chatActions(c);
   }
 
   Future<void> chatActions(Data c) async {

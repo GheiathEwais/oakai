@@ -79,6 +79,8 @@ class _HistorySearchState extends State<HistorySearch> {
       if (message is! Map || message['files'] is! List) continue;
       for (final file in message['files']) {
         if (file case {'name': String name, 'text': String text}) {
+          // Documents belong to chats, not folders.
+          if (widget.library && _currentFolderId != null) continue;
           if (_match == null ||
               _match!.hasMatch(name) ||
               _match!.hasMatch(text)) {
@@ -341,7 +343,28 @@ class _HistorySearchState extends State<HistorySearch> {
           top: false,
           child: Column(
             children: [
-              _header(context, result.title),
+              Padding(
+                padding: const EdgeInsets.all(14),
+                child: Row(
+                  children: [
+                    const SizedBox(width: 48),
+                    Expanded(
+                      child: Text(
+                        result.title,
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 17,
+                          letterSpacing: -.3,
+                        ),
+                      ),
+                    ),
+                    _close(context),
+                  ],
+                ),
+              ),
               Expanded(
                 child: ListView(
                   padding: const EdgeInsets.symmetric(
@@ -848,9 +871,15 @@ class _HistorySearchState extends State<HistorySearch> {
 
   Widget _row(ColorScheme colors, _Result item) => Semantics(
     button: true,
-    label: '${item.document ? "Document" : "Chat"}: ${item.title}',
+    label:
+        '${switch (item.type) {
+          _ItemType.document => 'Document',
+          _ItemType.note => 'Note',
+          _ItemType.chat => 'Chat',
+        }}: ${item.title}',
     child: InkWell(
       onTap: () => item.document ? _preview(item) : _open(item),
+      onLongPress: item.noteId == null ? null : () => _showNoteOptions(item),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         child: Row(
@@ -858,10 +887,8 @@ class _HistorySearchState extends State<HistorySearch> {
             ExcludeSemantics(
               child: _tileIcon(
                 colors,
-                item.document
-                    ? CupertinoIcons.doc_text
-                    : CupertinoIcons.chat_bubble,
-                filled: item.document,
+                _iconFor(item.type),
+                filled: item.type != _ItemType.chat,
               ),
             ),
             const SizedBox(width: 14),
@@ -892,7 +919,8 @@ class _HistorySearchState extends State<HistorySearch> {
   );
 
   Widget _highlight(String source, TextStyle style) {
-    final match = _match!.firstMatch(source);
+    // The Library lists items without a search.
+    final match = _match?.firstMatch(source);
     final start = match?.start ?? 0;
     final end = match?.end ?? 0;
     // Keep the match in the visible part of long messages and documents.
@@ -970,7 +998,7 @@ class _HistorySearchState extends State<HistorySearch> {
               ),
             ),
           ),
-          if (widget.library && !inFolder)
+          if (widget.library && !inFolder) ...[
             IconButton(
               tooltip: widget.session.libraryGridView ? 'List view' : 'Grid view',
               onPressed: () =>
@@ -981,8 +1009,9 @@ class _HistorySearchState extends State<HistorySearch> {
                     : Icons.grid_view_rounded,
                 color: colors.onSurfaceVariant,
               ),
-            )
-          else
+            ),
+            _close(context),
+          ] else
             _close(context),
         ],
       ),

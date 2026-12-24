@@ -5,12 +5,11 @@ import { homedir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { chatCompletionsTurn } from './images.mjs';
+import { check } from './check.mjs';
 
 export const configDir = join(homedir(),'.config','oakai');
 export const env = parseEnv(readFileSync(join(configDir,'.env'),'utf8'));
-export function check(ok, code='INVALID_INPUT') {
-  if (!ok) throw Object.assign(new Error(code), {code});
-}
+export { check };
 check(env.FIREBASE_PROJECT_ID==='oakai-app' && env.OAKAI_OWNER_UID, 'SETUP');
 const profile = env.BEDROCK_MODEL_ID;
 export const lm = {
@@ -58,6 +57,7 @@ function ledger(update){
   writeFileSync(cloudLedger+'.new',JSON.stringify(next));
   renameSync(cloudLedger+'.new',cloudLedger);
 }
+export const usesOwnerKey=config=>ownerKeys.has(config.token);
 export function reserveCloud(config,amount){
   if(!ownerKeys.has(config.token))return ()=>{};
   check(Number.isSafeInteger(amount)&&amount>0,'TEST_POLICY');

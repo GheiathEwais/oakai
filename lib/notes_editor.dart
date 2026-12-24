@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
 import 'package:material_ui/material_ui.dart';
 
-import 'connections.dart' show Data, friendly;
+import 'note_history.dart';
 import 'session.dart';
 
 class NotesEditor extends StatefulWidget {
@@ -25,8 +25,9 @@ class NotesEditor extends StatefulWidget {
 class _NotesEditorState extends State<NotesEditor> {
   late final _title = TextEditingController(text: widget.note?['title'] as String? ?? '');
   late final _content = TextEditingController(text: widget.note?['content'] as String? ?? '');
-  final _undoStack = <_Snapshot>[];
-  final _redoStack = <_Snapshot>[];
+  late final _history = NoteHistory(_state);
+  late NoteState _shown = _state;
+  bool _restoring = false;
   bool _dirty = false;
   bool _revising = false;
   String? _proposed;
@@ -35,7 +36,6 @@ class _NotesEditorState extends State<NotesEditor> {
   @override
   void initState() {
     super.initState();
-    _pushUndo(initial: true);
     _title.addListener(_onEdit);
     _content.addListener(_onEdit);
   }
@@ -47,32 +47,32 @@ class _NotesEditorState extends State<NotesEditor> {
     super.dispose();
   }
 
+  NoteState get _state => (title: _title.text, content: _content.text);
+
   void _onEdit() {
-    if (!_dirty) setState(() => _dirty = true);
+    if (_restoring) return;
+    final before = _state;
+    if (before == _shown) return; // Only the cursor moved.
+    _shown = before;
+    setState(() {
+      _history.record(before);
+      _dirty = true;
+    });
   }
 
-  void _pushUndo({bool initial = false}) {
-    if (!initial) _redoStack.clear();
-    _undoStack.add(_Snapshot(_title.text, _content.text, _content.selection));
-    if (_undoStack.length > 50) _undoStack.removeAt(0);
-  }
-
-  void _undo() {
-    if (_undoStack.length <= 1) return;
-    _redoStack.add(_undoStack.removeLast());
-    final snap = _undoStack.last;
-    _title.text = snap.title;
-    _content.value = TextEditingValue(text: snap.content, selection: snap.selection);
-    setState(() {});
-  }
-
-  void _redo() {
-    if (_redoStack.isEmpty) return;
-    final snap = _redoStack.removeLast();
-    _undoStack.add(snap);
-    _title.text = snap.title;
-    _content.value = TextEditingValue(text: snap.content, selection: snap.selection);
-    setState(() {});
+  void _restore(NoteState? state) {
+    if (state == null) return;
+    _restoring = true;
+    _title.text = state.title;
+    _content.value = TextEditingValue(
+      text: state.content,
+      selection: TextSelection.collapsed(offset: state.content.length),
+    );
+    _restoring = false;
+    setState(() {
+      _shown = state;
+      _dirty = true;
+    });
   }
 
   Future<void> _save() async {
@@ -83,7 +83,6 @@ class _NotesEditorState extends State<NotesEditor> {
       );
       return;
     }
-    _pushUndo();
     try {
       final note = <String, dynamic>{
         'id': widget.note?['id'] ?? 'note-${DateTime.now().millisecondsSinceEpoch}',
@@ -128,21 +127,13 @@ class _NotesEditorState extends State<NotesEditor> {
     });
     try {
       final buffer = StringBuffer();
-      final local = widget.session.device
-          .where((c) => c['id'] == model.connection)
-          .firstOrNull;
-      await for (final chunk in widget.session.gateway.generate(
+      await for (final text in widget.session.ask(
         model,
-        [
-          {
-            'role': 'user',
-            'text': 'Please revise and improve this text. Return only the revised text, no explanations:\n\n$content',
-          },
-        ],
-        local,
+        'Please revise and improve this text. Return only the revised text, no explanations:\n\n$content',
       )) {
-        if (chunk['text'] != null) buffer.write(chunk['text']);
+        buffer.write(text);
       }
+      if (buffer.toString().trim().isEmpty) fail('NO_TEXT');
       if (mounted) {
         setState(() {
           _proposed = buffer.toString().trim();
@@ -161,8 +152,9 @@ class _NotesEditorState extends State<NotesEditor> {
 
   void _acceptRevision() {
     if (_proposed == null) return;
-    _pushUndo();
-    _content.text = _proposed!;
+    final accepted = (title: _title.text, content: _proposed!);
+    _history.record(accepted, step: true);
+    _restore(accepted);
     setState(() {
       _proposed = null;
       _dirty = true;
@@ -211,12 +203,16 @@ class _NotesEditorState extends State<NotesEditor> {
             IconButton(
               icon: const Icon(Icons.undo_rounded),
               tooltip: 'Undo',
-              onPressed: _undoStack.length > 1 ? _undo : null,
+              onPressed: _proposed == null && _history.canUndo
+                  ? () => _restore(_history.undo())
+                  : null,
             ),
             IconButton(
               icon: const Icon(Icons.redo_rounded),
               tooltip: 'Redo',
-              onPressed: _redoStack.isNotEmpty ? _redo : null,
+              onPressed: _proposed == null && _history.canRedo
+                  ? () => _restore(_history.redo())
+                  : null,
             ),
             IconButton(
               icon: const Icon(Icons.auto_fix_high_rounded),
@@ -406,11 +402,4 @@ class _NotesEditorState extends State<NotesEditor> {
       ),
     );
   }
-}
-
-class _Snapshot {
-  const _Snapshot(this.title, this.content, this.selection);
-  final String title;
-  final String content;
-  final TextSelection selection;
 }

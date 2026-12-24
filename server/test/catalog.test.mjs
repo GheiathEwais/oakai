@@ -9,14 +9,16 @@ test('OpenAI ids are grouped by documented family and retiring models rank last'
   const rows = openai(['chat-latest', 'gpt-6.2-sol', 'gpt-6.2-sol-healthcare', 'gpt-image-2', 'gpt-image-2.6-flare',
     'gpt-image-2.6-sunburst', 'gpt-image-2.5-flare-2026-09-08', { id: 'tts-1', shutdown_date: 1_900_000_000 },
     { id: 'gpt-4o-mini-tts', shutdown_date: 1_900_000_000 }, 'gpt-transcribe', 'whisper-1', 'gpt-realtime-2.1',
-    'gpt-realtime-2.1-mini', 'gpt-realtime-whisper', 'text-embedding-3-large', { id: 'gpt-4.1', shutdown_date: 1_700_000_000 }]);
+    'gpt-realtime-2.1-mini', 'gpt-live-1.1', 'gpt-live-1.2', 'gpt-live-transcribe', 'gpt-realtime-whisper', 'text-embedding-3-large', { id: 'gpt-4.1', shutdown_date: 1_700_000_000 }]);
   const kind = id => rows.find(r => r.id === id).kind;
   assert.equal(kind('gpt-6.2-sol'), 'chat');
   assert.equal(rows.find(r => r.id === 'gpt-6.2-sol-healthcare').specialised, true);
   assert.equal(kind('gpt-realtime-whisper'), 'other');
+  assert.equal(kind('gpt-realtime-2.1'), 'other');
+  assert.equal(kind('gpt-live-transcribe'), 'other');
   assert.equal(kind('gpt-4.1'), 'other', 'past its shutdown date');
   assert.deepEqual(pickTools(rows), { image: 'gpt-image-2.6-flare', speech: 'gpt-4o-mini-tts',
-    transcribe: 'gpt-transcribe', live: 'gpt-realtime-2.1-mini', search: true });
+    transcribe: 'gpt-transcribe', live: 'gpt-live-1.2', search: true });
 });
 
 test('Gemini follows methods first, then documented names', () => {

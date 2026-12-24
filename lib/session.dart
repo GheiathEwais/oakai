@@ -729,6 +729,30 @@ class Session extends ChangeNotifier {
     }
   }
 
+  /// A one-off request outside any chat, on the device or through the chosen
+  /// connection, without personal or project instructions.
+  Stream<String> ask(Choice model, String prompt) async* {
+    if (sending) fail('BUSY');
+    final turns = [
+      <String, dynamic>{'role': 'user', 'text': prompt},
+    ];
+    if (model.connection == 'gguf') {
+      final file = installed.where((m) => m['key'] == model.model).firstOrNull;
+      if (file == null) {
+        throw const OakError('Install the original GGUF file to use this model.');
+      }
+      yield* gguf.generate(file['id'], turns, '');
+      return;
+    }
+    final local = device.where((c) => c['id'] == model.connection).firstOrNull;
+    if (model.isLocal && local == null && model.connection != 'owner-lm') {
+      throw const OakError('Reconnect this device to the original model.');
+    }
+    await for (final chunk in gateway.generate(model, turns, local)) {
+      if (chunk['text'] case final String text) yield text;
+    }
+  }
+
   void stop() {
     _cancelled = true;
     gateway.stop();

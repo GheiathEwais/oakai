@@ -37,8 +37,9 @@ export function classifyOpenAI({ id, shutdown_date }, now = Date.now() / 1000) {
   if (/(^|-)tts(-|$)|^tts-1/.test(id)) return { ...row, kind: 'speech' };
   if (/^gpt-realtime-(whisper|translate)|^gpt-live-transcribe/.test(id)) return { ...row, kind: 'other' };
   if (/transcribe|^whisper-/.test(id)) return { ...row, kind: 'transcribe' };
-  if (/^gpt-realtime/.test(id)) return { ...row, kind: 'live', transport: 'openai-realtime' };
-  if (/^gpt-live-/.test(id)) return { ...row, kind: 'other' };
+  // Live voice uses the GPT-Live API; the older Realtime models need another one.
+  if (/^gpt-live-[\d.]+/.test(id)) return { ...row, kind: 'live', transport: 'openai-live' };
+  if (/^gpt-(realtime|live)/.test(id)) return { ...row, kind: 'other' };
   if (/^(gpt-audio|text-embedding|omni-moderation|davinci|babbage)|-search-api|^sora/.test(id)) return { ...row, kind: 'other' };
   if (/^(chat-latest|gpt-|o\d)/.test(id)) {
     return { ...row, kind: 'chat', vision: true, search: true, specialised: SPECIALISED.test(id) };
@@ -95,14 +96,14 @@ export function classifyBedrock(m) {
 
 // Within a kind, the providers' documented recommendations break ties
 // before version order (checked 2026-12-21): OpenAI Flare for everyday image
-// work, gpt-transcribe, realtime mini for low-cost voice; Gemini Nano Banana
+// work, gpt-transcribe, GPT-Live for voice; Gemini Nano Banana
 // 2.1 for images, 3.8 TTS, 3.8 Live, 3.5 Transcribe, Lyria 3.5 and Omni 1.2
 // Flash for video. Ids the docs do not describe rank after documented ones.
 const PREFER = {
   image: [/^gpt-image-[\d.]+-flare$/, /^gemini-nano-banana-2\.1$/, /^gpt-image-[\d.]+-sunburst$/, /flash-(lite-)?image$/],
   speech: [/^gpt-4o-mini-tts$/, /^gemini-3\.8-flash-tts$/, /^gemini-3\.8-flash-lite-tts$/, /mini-tts/],
   transcribe: [/^gpt-transcribe$/, /^gemini-3\.5-transcribe$/],
-  live: [/^gpt-realtime-[\d.]+-mini$/, /^gemini-3\.8-live$/, /^gpt-realtime-[\d.]+$/],
+  live: [/^gpt-live-[\d.]+$/, /^gemini-3\.8-live$/],
   music: [/^lyria-3\.5$/, /^lyria-3-clip/],
   video: [/^gemini-omni-1\.2-flash$/, /^gemini-omni-[\d.]+-flash$/],
 };

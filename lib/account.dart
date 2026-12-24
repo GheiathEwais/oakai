@@ -1583,12 +1583,25 @@ class _CustomInstructionsState extends State<_CustomInstructions> {
   }
 
   Future<void> _load() async {
-    final doc = await FirebaseFirestore.instance
-        .collection('users')
-        .doc(widget.user.uid)
-        .collection('settings')
-        .doc('personalization')
-        .get();
+    final DocumentSnapshot<Map<String, dynamic>> doc;
+    try {
+      doc = await FirebaseFirestore.instance
+          .collection('users')
+          .doc(widget.user.uid)
+          .collection('settings')
+          .doc('personalization')
+          .get();
+    } catch (_) {
+      if (!mounted) return;
+      // Close rather than show blank fields that would overwrite saved ones.
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Couldn’t load your instructions. Try again.'),
+        ),
+      );
+      Navigator.pop(context);
+      return;
+    }
     if (!mounted) return;
     final data = doc.data();
     _aboutYou.text = data?['aboutYou'] ?? '';

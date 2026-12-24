@@ -14,13 +14,15 @@ export const cloudDefaults=Object.entries(services).map(([type,{name}])=>({
   modelId:env[type.toUpperCase()+'_MODEL_ID']?.replace(/^models\//,''),
   project:type==='openai'?env.OPENAI_PROJECT_ID:undefined
 }));
-async function request(c,part,signal,body) {
-  check(Object.hasOwn(services,c.type),'PROVIDER');
-  const credentials=c.type==='gemini'?{'x-goog-api-key':c.token}
+export function cloudHeaders(c) {
+  return c.type==='gemini'?{'x-goog-api-key':c.token}
     :c.type==='anthropic'?{'x-api-key':c.token,'anthropic-version':'2023-06-01'}
     :{Authorization:'Bearer '+c.token,...(c.project?{'OpenAI-Project':c.project}:{})};
+}
+async function request(c,part,signal,body) {
+  check(Object.hasOwn(services,c.type),'PROVIDER');
   const response=await fetch(services[c.type].base+part,{signal,redirect:'error',
-    method:body?'POST':'GET',headers:{...credentials,'Content-Type':'application/json'},
+    method:body?'POST':'GET',headers:{...cloudHeaders(c),'Content-Type':'application/json'},
     body:body?JSON.stringify(body):undefined});
   if (!response.ok) {
     const detail=await response.json().catch(()=>({}));
@@ -60,6 +62,9 @@ export async function generateImage(c,model,input,signal){
   const {path,body}=imageRequest(c.type,model,input);
   const json=await (await request(c,path,signal,body)).json();
   return readImageResponse(c.type,json);
+}
+export async function createLiveSession(c,body,signal){
+  return (await request(c,'/live/sessions',signal,body)).json();
 }
 export async function synthesizeSpeech(c,model,input,signal){
   const {path,body,voice}=speechRequest(c.type,model,input);

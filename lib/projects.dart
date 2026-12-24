@@ -2,15 +2,18 @@ import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'connections.dart' show Data;
+import 'connections.dart' show Data, OakError, friendly;
 import 'account.dart' show SettingsSheet;
+import 'session.dart';
+
+Iterable<Data> _chatsIn(Session session, String projectId) =>
+    session.chats.where((c) => c['projectId'] == projectId);
 
 class ProjectsPage extends StatefulWidget {
-  const ProjectsPage({required this.user, super.key});
-  final User user;
+  const ProjectsPage({required this.session, super.key});
+  final Session session;
 
   @override
   State<ProjectsPage> createState() => _ProjectsPageState();
@@ -19,7 +22,7 @@ class ProjectsPage extends StatefulWidget {
 class _ProjectsPageState extends State<ProjectsPage> {
   late final _projects = FirebaseFirestore.instance
       .collection('users')
-      .doc(widget.user.uid)
+      .doc(widget.session.user.uid)
       .collection('projects')
       .orderBy('updated', descending: true)
       .snapshots();
@@ -31,14 +34,14 @@ class _ProjectsPageState extends State<ProjectsPage> {
       useSafeArea: true,
       enableDrag: false,
       isDismissible: false,
-      builder: (_) => _ProjectEditor(uid: widget.user.uid),
+      builder: (_) => _ProjectEditor(uid: widget.session.user.uid),
     );
     if (result != null && mounted) {
       final detail = await Navigator.push<Data>(
         context,
         MaterialPageRoute(
           builder: (_) => ProjectDetailPage(
-            user: widget.user,
+            session: widget.session,
             projectId: result['id'] as String,
           ),
         ),
@@ -117,14 +120,14 @@ class _ProjectsPageState extends State<ProjectsPage> {
                 name: data['name'] as String? ?? 'Untitled',
                 emoji: data['emoji'] as String? ?? '📁',
                 description: data['description'] as String? ?? '',
-                chatCount: (data['chatCount'] as int?) ?? 0,
+                chatCount: _chatsIn(widget.session, doc.id).length,
                 sourceCount: (data['sources'] as List?)?.length ?? 0,
                 onTap: () async {
                   final result = await Navigator.push<Data>(
                     context,
                     MaterialPageRoute(
                       builder: (_) => ProjectDetailPage(
-                        user: widget.user,
+                        session: widget.session,
                         projectId: doc.id,
                       ),
                     ),
@@ -264,12 +267,12 @@ class _ProjectCard extends StatelessWidget {
 
 class ProjectDetailPage extends StatefulWidget {
   const ProjectDetailPage({
-    required this.user,
+    required this.session,
     required this.projectId,
     super.key,
   });
 
-  final User user;
+  final Session session;
   final String projectId;
 
   @override
@@ -279,7 +282,7 @@ class ProjectDetailPage extends StatefulWidget {
 class _ProjectDetailPageState extends State<ProjectDetailPage> {
   late final _doc = FirebaseFirestore.instance
       .collection('users')
-      .doc(widget.user.uid)
+      .doc(widget.session.user.uid)
       .collection('projects')
       .doc(widget.projectId);
 
@@ -309,7 +312,7 @@ class _ProjectDetailPageState extends State<ProjectDetailPage> {
       enableDrag: false,
       isDismissible: false,
       builder: (_) => _ProjectEditor(
-        uid: widget.user.uid,
+        uid: widget.session.user.uid,
         projectId: widget.projectId,
         initial: _project,
       ),
@@ -317,12 +320,16 @@ class _ProjectDetailPageState extends State<ProjectDetailPage> {
   }
 
   Future<void> _delete() async {
+    final session = widget.session;
+    final chats = _chatsIn(session, widget.projectId).toList();
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Delete project?'),
-        content: const Text(
-          'This will permanently delete the project and all its chats.',
+        content: Text(
+          chats.isEmpty
+              ? 'This permanently deletes the project.'
+              : 'This permanently deletes the project and its ${chats.length == 1 ? 'chat' : '${chats.length} chats'}.',
         ),
         actions: [
           TextButton(
@@ -340,8 +347,22 @@ class _ProjectDetailPageState extends State<ProjectDetailPage> {
       ),
     );
     if (confirmed == true && mounted) {
-      await _doc.delete();
-      if (mounted) Navigator.pop(context);
+      try {
+        session.clear();
+        for (final chat in chats) {
+          await session.change(chat, null);
+          // Keep the project while any of its chats could not be removed.
+          if (session.error case final error?) throw OakError(error);
+        }
+        await _doc.delete();
+        if (session.currentProjectId == widget.projectId) session.newChat();
+        if (mounted) Navigator.pop(context);
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Couldn’t delete the project. ${friendly(e)}')),
+        );
+      }
     }
   }
 
@@ -492,7 +513,7 @@ class _ProjectDetailPageState extends State<ProjectDetailPage> {
           ),
           const SizedBox(height: 8),
           _ProjectChats(
-            user: widget.user,
+            session: widget.session,
             projectId: widget.projectId,
           ),
         ],
@@ -535,25 +556,18 @@ class _SectionHeader extends StatelessWidget {
 }
 
 class _ProjectChats extends StatelessWidget {
-  const _ProjectChats({required this.user, required this.projectId});
-  final User user;
+  const _ProjectChats({required this.session, required this.projectId});
+  final Session session;
   final String projectId;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return StreamBuilder<QuerySnapshot>(
-      stream: FirebaseFirestore.instance
-          .collection('users')
-          .doc(user.uid)
-          .collection('chats')
-          .where('projectId', isEqualTo: projectId)
-          .orderBy('updated', descending: true)
-          .limit(20)
-          .snapshots(),
-      builder: (context, snapshot) {
-        final docs = snapshot.data?.docs ?? [];
-        if (docs.isEmpty) {
+    return ListenableBuilder(
+      listenable: session,
+      builder: (context, _) {
+        final chats = _chatsIn(session, projectId).toList();
+        if (chats.isEmpty) {
           return Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -570,19 +584,19 @@ class _ProjectChats extends StatelessWidget {
         return Card(
           child: Column(
             children: [
-              for (var i = 0; i < docs.length; i++) ...[
+              for (var i = 0; i < chats.length; i++) ...[
                 if (i > 0) const Divider(height: 1),
                 ListTile(
                   leading: const Icon(CupertinoIcons.chat_bubble),
                   title: Text(
-                    (docs[i].data() as Data)['title'] as String? ?? 'Untitled',
+                    chats[i]['title'] as String? ?? 'Untitled',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => Navigator.pop(context, {
                     'action': 'openChat',
-                    'chatId': docs[i].id,
+                    'chatId': chats[i]['id'],
                     'projectId': projectId,
                   }),
                 ),
@@ -649,16 +663,15 @@ class _ProjectEditorState extends State<_ProjectEditor> {
     }
     setState(() => _saving = true);
     try {
-      final data = {
+      final data = <String, dynamic>{
         'name': name,
         'description': _description.text.trim(),
         'instructions': _instructions.text.trim(),
         'emoji': _emoji,
-        'updated': FieldValue.serverTimestamp(),
+        // Whole milliseconds, as firestore.rules requires.
+        'updated': DateTime.now().millisecondsSinceEpoch,
       };
       if (_isNew) {
-        data['created'] = FieldValue.serverTimestamp();
-        data['chatCount'] = 0;
         data['sources'] = [];
         final ref = await FirebaseFirestore.instance
             .collection('users')
@@ -752,6 +765,7 @@ class _ProjectEditorState extends State<_ProjectEditor> {
               Expanded(
                 child: TextField(
                   controller: _name,
+                  maxLength: 100,
                   decoration: InputDecoration(
                     labelText: 'Project name',
                     filled: true,
@@ -769,6 +783,7 @@ class _ProjectEditorState extends State<_ProjectEditor> {
           TextField(
             controller: _description,
             maxLines: 2,
+            maxLength: 500,
             decoration: InputDecoration(
               labelText: 'Description (optional)',
               filled: true,

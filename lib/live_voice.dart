@@ -1,17 +1,42 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'connections.dart';
+import 'keep_awake.dart';
 
 const _blue = Color(0xff3884f5);
 
+/// The transcript text in a GPT-Live data-channel event, or null for others.
+({bool user, String text})? liveTranscript(Map<String, dynamic> event) =>
+    switch (event) {
+      {'type': 'session.input_transcript.delta', 'delta': String text} => (
+        user: true,
+        text: text,
+      ),
+      {'type': 'session.output_transcript.delta', 'delta': String text} => (
+        user: false,
+        text: text,
+      ),
+      _ => null,
+    };
+
 /// Real-time voice conversation using OpenAI GPT-Live over WebRTC.
 class LiveVoicePage extends StatefulWidget {
-  const LiveVoicePage({super.key, required this.gateway});
+  const LiveVoicePage({
+    super.key,
+    required this.gateway,
+    required this.connectionId,
+    required this.search,
+  });
   final Gateway gateway;
+  final String connectionId;
+
+  /// Whether the model may search the web, from the Search setting.
+  final bool search;
 
   @override
   State<LiveVoicePage> createState() => _LiveVoicePageState();
@@ -21,30 +46,52 @@ class _LiveVoicePageState extends State<LiveVoicePage> {
   RTCPeerConnection? _pc;
   RTCDataChannel? _dc;
   MediaStream? _localStream;
+  RTCVideoRenderer? _speaker;
+  Timer? _limit;
+  Completer<void>? _closed;
   String _status = 'Tap to start';
   String _transcript = '';
+  bool? _lastSpeaker;
   bool _connecting = false;
   bool _connected = false;
+  bool _ending = false;
   bool _muted = false;
   String? _error;
 
   @override
+  void initState() {
+    super.initState();
+    unawaited(keepAwake(true));
+  }
+
+  @override
   void dispose() {
-    _disconnect();
+    unawaited(keepAwake(false));
+    unawaited(_release());
     super.dispose();
   }
 
+  void _show(VoidCallback change) {
+    if (mounted) setState(change);
+  }
+
   Future<void> _connect() async {
-    if (_connecting || _connected) return;
+    if (_connecting || _connected || _ending) return;
     setState(() {
       _connecting = true;
+      _muted = false;
+      _transcript = '';
+      _lastSpeaker = null;
       _status = 'Requesting microphone...';
       _error = null;
     });
+    // Leaving the page during any wait must not leave the microphone open.
+    void stillHere() {
+      if (!mounted) throw const _Left();
+    }
 
     try {
-      // 1. Get microphone access.
-      _localStream = await navigator.mediaDevices.getUserMedia({
+      final stream = await navigator.mediaDevices.getUserMedia({
         'audio': {
           'echoCancellation': true,
           'noiseSuppression': true,
@@ -52,129 +99,192 @@ class _LiveVoicePageState extends State<LiveVoicePage> {
         },
         'video': false,
       });
+      _localStream = stream;
+      stillHere();
 
-      setState(() => _status = 'Creating connection...');
-
-      // 2. Create peer connection.
-      _pc = await createPeerConnection({
+      _show(() => _status = 'Connecting...');
+      final pc = await createPeerConnection({
         'iceServers': [
           {'urls': 'stun:stun.l.google.com:19302'},
         ],
       });
-
-      // 3. Add local audio track.
-      for (final track in _localStream!.getAudioTracks()) {
-        await _pc!.addTrack(track, _localStream!);
+      _pc = pc;
+      stillHere();
+      if (kIsWeb) {
+        // Browsers need a media element; Android plays remote audio itself.
+        final speaker = RTCVideoRenderer();
+        _speaker = speaker;
+        await speaker.initialize();
+        stillHere();
       }
-
-      // 4. Create data channel for events.
-      _dc = await _pc!.createDataChannel('oai-events', RTCDataChannelInit());
-      _dc!.onMessage = _onDataChannelMessage;
-
-      // 5. Handle remote audio track.
-      _pc!.onTrack = (event) {
-        if (event.track.kind == 'audio') {
-          // Audio plays automatically through default output.
+      pc.onTrack = (event) {
+        if (event.track.kind == 'audio' && event.streams.isNotEmpty) {
+          _speaker?.srcObject = event.streams.first;
         }
       };
-
-      // 6. Create SDP offer.
-      final offer = await _pc!.createOffer({
-        'offerToReceiveAudio': true,
-        'offerToReceiveVideo': false,
-      });
-      await _pc!.setLocalDescription(offer);
-
-      // 7. Wait for ICE gathering.
-      setState(() => _status = 'Gathering ICE candidates...');
-      await _waitForIceGathering();
-
-      // 8. Send offer to server and get answer.
-      setState(() => _status = 'Connecting to GPT-Live...');
-      final localDesc = await _pc!.getLocalDescription();
-      final result = await widget.gateway.api('live/session', {
-        'sdp': localDesc!.sdp,
-      });
-
-      // 9. Set remote description.
-      final answerSdp = result['sdp'] as String?;
-      if (answerSdp == null || answerSdp.isEmpty) {
-        throw Exception('No SDP answer received');
+      pc.onConnectionState = (state) {
+        if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed &&
+            identical(pc, _pc)) {
+          unawaited(_finish(error: 'The connection was lost.'));
+        }
+      };
+      for (final track in stream.getAudioTracks()) {
+        await pc.addTrack(track, stream);
       }
-      await _pc!.setRemoteDescription(RTCSessionDescription(answerSdp, 'answer'));
+      _dc = await pc.createDataChannel('oai-events', RTCDataChannelInit());
+      _dc!.onMessage = _onDataChannelMessage;
 
-      setState(() {
+      await pc.setLocalDescription(
+        await pc.createOffer({
+          'offerToReceiveAudio': true,
+          'offerToReceiveVideo': false,
+        }),
+      );
+      await _waitForIceGathering(pc);
+      stillHere();
+
+      final offer = await pc.getLocalDescription();
+      final result = await widget.gateway.api('live/session', {
+        'sdp': offer!.sdp,
+        'connectionId': widget.connectionId,
+        'search': widget.search,
+      });
+      stillHere();
+      await pc.setRemoteDescription(
+        RTCSessionDescription(result['sdp'] as String, 'answer'),
+      );
+      stillHere();
+
+      if (result['maxSeconds'] case final int seconds) {
+        _limit = Timer(
+          Duration(seconds: seconds),
+          () => unawaited(_finish(note: 'Time limit reached')),
+        );
+      }
+      _show(() {
         _connecting = false;
         _connected = true;
         _status = 'Connected - speak now';
       });
+    } on _Left {
+      await _release();
     } catch (e) {
-      setState(() {
+      await _release();
+      _show(() {
         _connecting = false;
-        _error = e.toString();
+        _connected = false;
+        _error = e is OakError
+            ? e.message
+            : 'Couldn’t start live voice. Check the microphone permission and your connection.';
         _status = 'Tap to retry';
       });
-      _disconnect();
     }
   }
 
-  Future<void> _waitForIceGathering() async {
-    if (_pc == null) return;
-    final completer = Completer<void>();
-
+  Future<void> _waitForIceGathering(RTCPeerConnection pc) async {
+    final done = Completer<void>();
     void check() {
-      if (_pc?.iceGatheringState == RTCIceGatheringState.RTCIceGatheringStateComplete) {
-        if (!completer.isCompleted) completer.complete();
+      if (pc.iceGatheringState ==
+              RTCIceGatheringState.RTCIceGatheringStateComplete &&
+          !done.isCompleted) {
+        done.complete();
       }
     }
 
-    _pc!.onIceGatheringState = (_) => check();
+    pc.onIceGatheringState = (_) => check();
     check();
-
-    // Timeout after 10 seconds.
-    await completer.future.timeout(
-      const Duration(seconds: 10),
-      onTimeout: () {},
-    );
+    await done.future.timeout(const Duration(seconds: 10), onTimeout: () {});
   }
 
   void _onDataChannelMessage(RTCDataChannelMessage message) {
-    if (!message.isBinary) {
-      try {
-        final data = jsonDecode(message.text) as Map<String, dynamic>;
-        final type = data['type'] as String?;
-
-        if (type == 'response.output_text.delta') {
-          final delta = data['delta'] as String? ?? '';
-          setState(() => _transcript += delta);
-        } else if (type == 'response.output_audio_transcript.delta') {
-          final delta = data['delta'] as String? ?? '';
-          setState(() => _transcript += delta);
-        } else if (type == 'input_audio_transcript.delta') {
-          // User's speech transcript - could show this too.
-        } else if (type == 'session.started') {
-          setState(() => _status = 'Session active - listening');
-        } else if (type == 'error') {
-          setState(() => _error = data['error']?['message'] ?? 'Unknown error');
+    if (message.isBinary) return;
+    final Object? event;
+    try {
+      event = jsonDecode(message.text);
+    } on FormatException {
+      return;
+    }
+    if (event is! Map<String, dynamic>) return;
+    if (liveTranscript(event) case final part?) {
+      _show(() {
+        if (_lastSpeaker != part.user) {
+          if (_transcript.isNotEmpty) _transcript += '\n\n';
+          _transcript += part.user ? 'You: ' : 'Oakai: ';
+          _lastSpeaker = part.user;
         }
-      } catch (_) {}
+        _transcript += part.text;
+      });
+      return;
+    }
+    switch (event['type']) {
+      case 'session.started':
+        _show(() => _status = 'Listening');
+      case 'session.closed':
+        final closed = _closed;
+        if (closed != null) {
+          if (!closed.isCompleted) closed.complete();
+        } else {
+          unawaited(_finish(note: 'Conversation ended'));
+        }
+      case 'error':
+        final detail = event['error'];
+        _show(
+          () => _error = detail is Map && detail['message'] is String
+              ? detail['message'] as String
+              : 'Live voice reported an error.',
+        );
     }
   }
 
-  void _disconnect() {
-    _dc?.close();
-    _dc = null;
-    _pc?.close();
+  /// Ends the conversation and keeps its transcript on screen.
+  Future<void> _finish({String note = 'Tap to start', String? error}) async {
+    if (_ending) return;
+    _ending = true;
+    _show(() => _status = 'Ending...');
+    await _release();
+    _ending = false;
+    _show(() {
+      _connected = false;
+      _connecting = false;
+      _status = note;
+      _error = error ?? _error;
+    });
+  }
+
+  /// Turns the microphone off at once, then asks OpenAI to close the session
+  /// and gives it a moment to confirm before dropping the connection.
+  Future<void> _release() async {
+    final pc = _pc, dc = _dc, stream = _localStream, speaker = _speaker;
     _pc = null;
-    _localStream?.dispose();
+    _dc = null;
     _localStream = null;
-    if (mounted) {
-      setState(() {
-        _connected = false;
-        _connecting = false;
-        _status = 'Tap to start';
-        _transcript = '';
-      });
+    _speaker = null;
+    _limit?.cancel();
+    _limit = null;
+    if (stream != null) {
+      for (final track in stream.getTracks()) {
+        await track.stop();
+      }
+      await stream.dispose();
+    }
+    if (dc != null && dc.state == RTCDataChannelState.RTCDataChannelOpen) {
+      final closed = _closed = Completer<void>();
+      try {
+        await dc.send(RTCDataChannelMessage('{"type":"session.close"}'));
+        await closed.future.timeout(
+          const Duration(seconds: 3),
+          onTimeout: () {},
+        );
+      } catch (_) {
+        // The connection is going away either way.
+      }
+      _closed = null;
+    }
+    await dc?.close();
+    await pc?.close();
+    if (speaker != null) {
+      speaker.srcObject = null;
+      await speaker.dispose();
     }
   }
 
@@ -210,7 +320,7 @@ class _LiveVoicePageState extends State<LiveVoicePage> {
               children: [
                 // Voice orb.
                 GestureDetector(
-                  onTap: _connected ? _disconnect : _connect,
+                  onTap: _connected ? _finish : _connect,
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 300),
                     width: _connected ? 140 : 120,
@@ -276,10 +386,10 @@ class _LiveVoicePageState extends State<LiveVoicePage> {
                     ),
                   ),
                 ],
-                const Spacer(),
+                if (_transcript.isEmpty) const Spacer(),
                 if (_connected)
                   FilledButton.tonal(
-                    onPressed: _disconnect,
+                    onPressed: _finish,
                     child: const Text('End conversation'),
                   ),
               ],
@@ -289,4 +399,9 @@ class _LiveVoicePageState extends State<LiveVoicePage> {
       ),
     );
   }
+}
+
+/// The page closed while connecting.
+class _Left implements Exception {
+  const _Left();
 }

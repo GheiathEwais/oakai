@@ -80,10 +80,11 @@ class _AiSettingsState extends _SettingsState<AiSettings> {
     Future<void> pickOverride(String kind, String title) async {
       final currentOverride = controller.toolOverrides[kind] as String?;
       final options = [
-        const _Option<String?>(null, 'Use chat provider', 'Default behavior', Icons.sync_rounded),
+        // Not null, which is what dismissing the sheet returns.
+        const _Option('', 'Use chat provider', 'Default behavior', Icons.sync_rounded),
         for (final c in mediaConnections)
           if ((c['tools'] as Map?)?[kind] is String)
-            _Option<String?>(
+            _Option(
               c['id'] as String,
               c['name'] as String,
               '${_provider(c["type"] as String)} \u00b7 ${(c["tools"] as Map)[kind]}',
@@ -91,14 +92,16 @@ class _AiSettingsState extends _SettingsState<AiSettings> {
             ),
       ];
       if (options.length < 2) return; // No connections support this tool.
-      final picked = await _choose<String?>(
+      final picked = await _choose<String>(
         context,
         title: title,
-        selected: currentOverride,
+        selected: currentOverride ?? '',
         options: options,
       );
-      if (mounted && picked != currentOverride) {
-        await run(() => controller.setToolOverride(kind, picked));
+      if (mounted && picked != null && picked != (currentOverride ?? '')) {
+        await run(
+          () => controller.setToolOverride(kind, picked.isEmpty ? null : picked),
+        );
       }
     }
 

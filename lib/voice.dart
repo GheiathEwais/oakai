@@ -8,6 +8,7 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
+import 'keep_awake.dart';
 import 'session.dart';
 
 const _blue = Color(0xff3884f5);
@@ -1258,6 +1259,7 @@ class _VoicePageState extends State<VoicePage> {
   @override
   void initState() {
     super.initState();
+    unawaited(keepAwake(true));
     unawaited(_begin());
   }
 
@@ -1269,6 +1271,7 @@ class _VoicePageState extends State<VoicePage> {
 
   @override
   void dispose() {
+    unawaited(keepAwake(false));
     _conversation.dispose();
     super.dispose();
   }
