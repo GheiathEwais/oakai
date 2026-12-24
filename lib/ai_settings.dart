@@ -817,6 +817,17 @@ class _ConnectionModelsState extends _SettingsState<_ConnectionModels> {
               for (final model in models) _modelRow(connection, model),
             ],
           ),
+          if (enabled > 0)
+            _Section(
+              title: 'Reply length',
+              note:
+                  'The most a model can write in one reply, including its thinking. Longer replies can cost more. Saved on this device.',
+              children: [
+                for (final model in models)
+                  if (controller.isEnabled(connection, model))
+                    _replyRow(connection, model),
+              ],
+            ),
           if (connection['managed'] != true)
             _Section(
               children: [
@@ -832,6 +843,51 @@ class _ConnectionModelsState extends _SettingsState<_ConnectionModels> {
       );
     },
   );
+
+  Widget _replyRow(Data connection, Data model) {
+    final controller = widget.controller;
+    // LM Studio applies its own limit when Oakai connects to it directly.
+    final direct =
+        connection['type'] == 'lmstudio' && connection['managed'] != true;
+    final standard = direct ? 'No limit' : '${replyLabel(4096)} (default)';
+    final chosen = controller.replyLimit(connection['id'], model['id']);
+    final most = maxReply(model);
+    final sizes = {
+      for (final n in replySizes)
+        if ((most == null || n <= most) && (direct || n != 4096)) n,
+      if (!direct && most != null && most > 4096 && most <= 128000) most,
+    }.toList()..sort();
+    return _Row(
+      title: model['name'].isEmpty ? model['id'] : model['name'],
+      detail: chosen == null ? standard : replyLabel(chosen),
+      icon: Icons.short_text_rounded,
+      trailing: const Icon(Icons.unfold_more_rounded),
+      onTap: () async {
+        final picked = await _choose<int>(
+          context,
+          title: 'Reply length',
+          selected: chosen ?? 0,
+          searchable: false,
+          options: [
+            _Option(0, standard, null, Icons.restart_alt_rounded),
+            for (final n in sizes)
+              _Option(
+                n,
+                replyLabel(n),
+                n == most ? 'The most this model can write' : null,
+                Icons.short_text_rounded,
+              ),
+          ],
+        );
+        if (picked == null) return;
+        await controller.setReplyLimit(
+          connection['id'],
+          model['id'],
+          picked == 0 ? null : picked,
+        );
+      },
+    );
+  }
 
   Widget _modelRow(Data connection, Data model) {
     final blocked =
@@ -862,6 +918,15 @@ class _ConnectionModelsState extends _SettingsState<_ConnectionModels> {
           : null,
     );
   }
+}
+
+/// 4096 tokens as "4,096 tokens, about 3,000 words".
+String replyLabel(int tokens) {
+  String group(int n) => n.toString().replaceAllMapped(
+    RegExp(r'\B(?=(\d{3})+$)'),
+    (_) => ',',
+  );
+  return '${group(tokens)} tokens, about ${group((tokens * .75 / 100).round() * 100)} words';
 }
 
 Future<bool?> _open(BuildContext context, Widget screen) =>
@@ -1265,14 +1330,14 @@ class _Search extends StatelessWidget {
   );
 }
 
-bool _matches(String query, String title, String detail) =>
-    '$title $detail'.toLowerCase().contains(query.trim().toLowerCase());
+bool _matches(String query, String title, String? detail) =>
+    '$title ${detail ?? ''}'.toLowerCase().contains(query.trim().toLowerCase());
 
 class _Option<T> {
   const _Option(this.id, this.title, this.detail, this.icon);
   final T id;
   final String title;
-  final String detail;
+  final String? detail;
   final IconData icon;
 }
 
@@ -1293,6 +1358,7 @@ Future<T?> _choose<T>(
   required String title,
   required List<_Option<T>> options,
   T? selected,
+  bool searchable = true,
 }) {
   var query = '';
   return showModalBottomSheet<T>(
@@ -1327,7 +1393,7 @@ Future<T?> _choose<T>(
                     ),
                   ),
                   const SizedBox(height: 16),
-                  if (options.length > 6)
+                  if (searchable && options.length > 6)
                     _Search(onChanged: (value) => update(() => query = value)),
                   _Section(
                     children: [

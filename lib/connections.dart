@@ -54,7 +54,7 @@ Never fail(Object? code) => throw OakError(switch (code) {
   'TOO_LARGE' => 'This conversation is too long. Start a new chat.',
   'NO_CONNECTION' => 'This connection is unavailable for your account.',
   'BUSY' => 'A response is already in progress.',
-  'OUTPUT_LIMIT' => 'The output limit was reached. Try a shorter request.',
+  'OUTPUT_LIMIT' => 'The model used its whole reply limit before finishing. Thinking counts too. Raise Reply length for this model in AI settings.',
   'OUTPUT_FILTERED' => 'The provider declined to answer this request.',
   'STREAM_LOST' => 'The response was interrupted. Check your connection.',
   'NO_TEXT' =>
@@ -83,6 +83,13 @@ String messageWithFiles(Data message) => [
                   'images and scanned pages are not included)' : ''}'
         '\n${f['text']}',
 ].join('\n\n');
+
+/// Reply lengths offered in AI settings, in tokens.
+const replySizes = [1024, 2048, 4096, 8192, 16384, 32768, 65536, 128000];
+
+/// The longest reply [model] reports it can write, or null when unknown.
+int? maxReply(Data model) =>
+    ((model['maxOutput'] ?? model['max_context_length']) as num?)?.toInt();
 
 class Choice {
   const Choice(
@@ -434,13 +441,16 @@ class Gateway {
   /// Yields text chunks and thinking chunks from the model.
   /// Each chunk is either {'text': content} or {'thinking': content}.
   /// Pass [instructions] to include custom/project instructions; defaults to
-  /// agent instructions only.
+  /// agent instructions only. [maxTokens] limits the reply, thinking included;
+  /// a reply that reaches it ends with a {'limit': ...} chunk.
   Stream<Map<String, String>> generate(
     Choice choice,
     List<Data> turns,
     Data? local, {
     String? instructions,
+    int? maxTokens,
   }) async* {
+    var cut = false;
     final client = http.Client();
     _active = client;
     try {
@@ -465,6 +475,7 @@ class Gateway {
           jsonEncode({
             'model': choice.model,
             'stream': true,
+            'max_tokens': ?maxTokens,
             'messages': [
               if (effectiveInstructions.isNotEmpty)
                 {'role': 'system', 'content': effectiveInstructions},
@@ -494,6 +505,7 @@ class Gateway {
           'model': choice.model,
           'messages': messages,
           'instructions': effectiveInstructions,
+          'maxTokens': ?maxTokens,
         });
       }
       final res = await client.send(req).timeout(const Duration(seconds: 150));
@@ -516,11 +528,15 @@ class Gateway {
         if (local != null) {
           if (!line.startsWith('data:')) continue;
           final data = line.substring(5).trim();
-          if (data == '[DONE]') return;
+          if (data == '[DONE]') {
+            if (cut) yield {'limit': 'reached'};
+            return;
+          }
           final msg = jsonDecode(data);
           if (msg['error'] != null) lmRejected(200, data, pictures: pictures);
           final choices = msg['choices'] as List?;
           if (choices == null || choices.isEmpty) continue;
+          if (choices.first['finish_reason'] == 'length') cut = true;
           final delta = choices.first['delta'];
           final thought = delta?['reasoning_content'] ?? delta?['reasoning'];
           if (thought is String) yield {'thinking': thought};
@@ -529,7 +545,10 @@ class Gateway {
         } else {
           final msg = jsonDecode(line);
           if (msg['error'] != null) fail(msg['error']);
-          if (msg['done'] == true) return;
+          if (msg['done'] == true) {
+            if (msg['limit'] == true) yield {'limit': 'reached'};
+            return;
+          }
           if (msg['delta'] is String) yield {'text': msg['delta'] as String};
           if (msg['thinking'] is String) yield {'thinking': msg['thinking'] as String};
         }

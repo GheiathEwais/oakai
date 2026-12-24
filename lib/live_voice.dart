@@ -24,6 +24,31 @@ const _blue = Color(0xff3884f5);
       _ => null,
     };
 
+/// A live transcript. Both speakers' words arrive in small pieces that can
+/// overlap, so a late space or full stop joins its own speaker's last turn.
+class LiveTranscript {
+  final _turns = <({bool user, StringBuffer text})>[];
+
+  void add({required bool user, required String text}) {
+    if (_turns.isEmpty || _turns.last.user != user) {
+      if (!RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(text)) {
+        _turns.where((t) => t.user == user).lastOrNull?.text.write(text);
+        return;
+      }
+      _turns.add((user: user, text: StringBuffer()));
+    }
+    _turns.last.text.write(text);
+  }
+
+  void clear() => _turns.clear();
+
+  @override
+  String toString() => [
+    for (final t in _turns)
+      '${t.user ? 'You' : 'Oakai'}: ${t.text.toString().trim().replaceAll(RegExp(r'\s+'), ' ').replaceAllMapped(RegExp(r' ([.,!?])'), (m) => m[1]!)}',
+  ].join('\n\n');
+}
+
 /// Real-time voice conversation using OpenAI GPT-Live over WebRTC.
 class LiveVoicePage extends StatefulWidget {
   const LiveVoicePage({
@@ -50,8 +75,7 @@ class _LiveVoicePageState extends State<LiveVoicePage> {
   Timer? _limit;
   Completer<void>? _closed;
   String _status = 'Tap to start';
-  String _transcript = '';
-  bool? _lastSpeaker;
+  final _transcript = LiveTranscript();
   bool _connecting = false;
   bool _connected = false;
   bool _ending = false;
@@ -80,8 +104,7 @@ class _LiveVoicePageState extends State<LiveVoicePage> {
     setState(() {
       _connecting = true;
       _muted = false;
-      _transcript = '';
-      _lastSpeaker = null;
+      _transcript.clear();
       _status = 'Requesting microphone...';
       _error = null;
     });
@@ -173,9 +196,7 @@ class _LiveVoicePageState extends State<LiveVoicePage> {
       _show(() {
         _connecting = false;
         _connected = false;
-        _error = e is OakError
-            ? e.message
-            : 'Couldn’t start live voice. Check the microphone permission and your connection.';
+        _error = e is OakError ? e.message : 'Couldn’t start live voice. Check the microphone permission and your connection.';
         _status = 'Tap to retry';
       });
     }
@@ -193,7 +214,9 @@ class _LiveVoicePageState extends State<LiveVoicePage> {
 
     pc.onIceGatheringState = (_) => check();
     check();
-    await done.future.timeout(const Duration(seconds: 10), onTimeout: () {});
+    // Some networks never report completion. The candidates found by then are
+    // enough, because OpenAI's side has a public address.
+    await done.future.timeout(const Duration(seconds: 2), onTimeout: () {});
   }
 
   void _onDataChannelMessage(RTCDataChannelMessage message) {
@@ -206,14 +229,7 @@ class _LiveVoicePageState extends State<LiveVoicePage> {
     }
     if (event is! Map<String, dynamic>) return;
     if (liveTranscript(event) case final part?) {
-      _show(() {
-        if (_lastSpeaker != part.user) {
-          if (_transcript.isNotEmpty) _transcript += '\n\n';
-          _transcript += part.user ? 'You: ' : 'Oakai: ';
-          _lastSpeaker = part.user;
-        }
-        _transcript += part.text;
-      });
+      _show(() => _transcript.add(user: part.user, text: part.text));
       return;
     }
     switch (event['type']) {
@@ -299,6 +315,7 @@ class _LiveVoicePageState extends State<LiveVoicePage> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final transcript = '$_transcript';
     return Scaffold(
       appBar: AppBar(
         title: const Text('Live Voice'),
@@ -319,39 +336,52 @@ class _LiveVoicePageState extends State<LiveVoicePage> {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 // Voice orb.
-                GestureDetector(
-                  onTap: _connected ? _finish : _connect,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 300),
-                    width: _connected ? 140 : 120,
-                    height: _connected ? 140 : 120,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: _connected
-                            ? [const Color(0xff4ade80), const Color(0xff22c55e)]
-                            : [const Color(0xff7d7ef2), const Color(0xff788cf8)],
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: (_connected ? Colors.green : _blue).withValues(alpha: 0.3),
-                          blurRadius: _connected ? 30 : 20,
-                          spreadRadius: _connected ? 5 : 0,
+                Semantics(
+                  button: true,
+                  label: _connected ? 'End conversation' : 'Start conversation',
+                  child: GestureDetector(
+                    onTap: _connected ? _finish : _connect,
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 300),
+                      width: _connected ? 140 : 120,
+                      height: _connected ? 140 : 120,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: _connected
+                              ? [
+                                  const Color(0xff4ade80),
+                                  const Color(0xff22c55e),
+                                ]
+                              : [
+                                  const Color(0xff7d7ef2),
+                                  const Color(0xff788cf8),
+                                ],
                         ),
-                      ],
-                    ),
-                    child: Center(
-                      child: _connecting
-                          ? const CircularProgressIndicator(color: Colors.white)
-                          : Icon(
-                              _connected
-                                  ? (_muted ? Icons.mic_off : Icons.mic)
-                                  : Icons.play_arrow_rounded,
-                              color: Colors.white,
-                              size: 48,
-                            ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: (_connected ? Colors.green : _blue)
+                                .withValues(alpha: 0.3),
+                            blurRadius: _connected ? 30 : 20,
+                            spreadRadius: _connected ? 5 : 0,
+                          ),
+                        ],
+                      ),
+                      child: Center(
+                        child: _connecting
+                            ? const CircularProgressIndicator(
+                                color: Colors.white,
+                              )
+                            : Icon(
+                                _connected
+                                    ? (_muted ? Icons.mic_off : Icons.mic)
+                                    : Icons.play_arrow_rounded,
+                                color: Colors.white,
+                                size: 48,
+                              ),
+                      ),
                     ),
                   ),
                 ),
@@ -371,12 +401,12 @@ class _LiveVoicePageState extends State<LiveVoicePage> {
                     textAlign: TextAlign.center,
                   ),
                 ],
-                if (_transcript.isNotEmpty) ...[
+                if (transcript.isNotEmpty) ...[
                   const SizedBox(height: 24),
                   Expanded(
                     child: SingleChildScrollView(
                       child: Text(
-                        _transcript,
+                        transcript,
                         style: TextStyle(
                           color: colors.onSurfaceVariant,
                           fontSize: 16,
@@ -386,7 +416,7 @@ class _LiveVoicePageState extends State<LiveVoicePage> {
                     ),
                   ),
                 ],
-                if (_transcript.isEmpty) const Spacer(),
+                if (transcript.isEmpty) const Spacer(),
                 if (_connected)
                   FilledButton.tonal(
                     onPressed: _finish,

@@ -1,3 +1,5 @@
+import { readUsage } from './spend.mjs';
+
 function fail(code) {
   throw Object.assign(new Error(code), { code });
 }
@@ -39,7 +41,8 @@ function validateEvent(event, candidate) {
 // These providers send one JSON payload per SSE data line. Decode UTF-8 before
 // splitting lines because both a character and an event can cross chunk boundaries.
 // Yields either strings (text) or {thinking: string} objects for thinking blocks.
-export async function* parseCloudStream(body) {
+// Token counts go to onUsage, before a limit or refusal can end the stream.
+export async function* parseCloudStream(body, onUsage) {
   let pending = '';
   let completed = false;
   for await (const chunk of body.pipeThrough(new TextDecoderStream())) {
@@ -51,6 +54,8 @@ export async function* parseCloudStream(body) {
       if (!data || data === '[DONE]') continue;
       const event = decodeEvent(data);
       const candidate = event.candidates?.[0];
+      const usage = onUsage && readUsage(event);
+      if (usage) onUsage(usage);
       validateEvent(event, candidate);
       // OpenAI Responses API - text
       if (event.type === 'response.output_text.delta') {

@@ -28,6 +28,16 @@ function newer(a, b) {
 const dated = id => /-\d{4}-\d{2}-\d{2}$|-\d{8}$|-\d{2}-\d{4}$/.test(id);
 const preview = id => /preview|experimental|-exp\b/.test(id);
 
+/** The longest reply a model can write, for catalogs that don't say. */
+export function knownMaxOutput(type, id) {
+  if (type === 'openai') return /^gpt-4\.1/.test(id) ? 32768 : /^gpt-4/.test(id) ? 16384 : /^(gpt-[56]|chat-latest)/.test(id) ? 128000 : undefined;
+  if (type === 'gemini') return 32768;
+  if (type === 'anthropic' || (type === 'bedrock' && id.includes('anthropic.'))) {
+    return /claude-[a-z]+-(5|4-[678])(\D|$)/.test(id) ? 128000 : /-4-5/.test(id) ? 64000 : undefined;
+  }
+  return undefined;
+}
+
 export function classifyOpenAI({ id, shutdown_date }, now = Date.now() / 1000) {
   // shutdown_date is a Unix time or date string; past it the model is gone.
   const end = typeof shutdown_date === 'number' ? shutdown_date : Date.parse(shutdown_date) / 1000;
@@ -53,6 +63,7 @@ export function classifyAnthropic(m) {
   if (m.lifecycle === 'retired') return { ...row, kind: 'other' };
   return {
     ...row, kind: 'chat',
+    ...(m.max_tokens > 0 ? { maxOutput: m.max_tokens } : {}),
     vision: cap.image_input?.supported !== false,
     pdf: cap.pdf_input?.supported === true,
     search: cap.server_tools?.web_search?.supported === true,
@@ -76,7 +87,7 @@ export function classifyGemini(m) {
   if (/^gemini-omni-/.test(id)) return { ...row, kind: 'video', transport: 'gemini-interactions' };
   if (/transcribe/.test(id)) return { ...row, kind: 'transcribe' };
   if (/^(gemini|gemma)/.test(id) && !/embedding|omni/.test(id)) {
-    return { ...row, kind: 'chat', vision: true, pdf: true, search: /^gemini/.test(id), specialised: SPECIALISED.test(id) || /genie/.test(id) };
+    return { ...row, kind: 'chat', ...(m.outputTokenLimit > 0 ? { maxOutput: m.outputTokenLimit } : {}), vision: true, pdf: true, search: /^gemini/.test(id), specialised: SPECIALISED.test(id) || /genie/.test(id) };
   }
   return { ...row, kind: 'other' };
 }

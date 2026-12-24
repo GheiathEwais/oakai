@@ -106,4 +106,24 @@ void main() {
     );
     expect(liveTranscript({'type': 'session.started'}), isNull);
   });
+
+  test('late punctuation joins its own speaker in a live transcript', () {
+    final t = LiveTranscript();
+    for (final (user, text) in [
+      (true, ' Hello'),
+      (true, ' .'),
+      (true, ' What is the capital of France'),
+      (false, ' Paris'),
+      (true, '?'),
+      (true, ' '),
+      (false, '.'),
+      (true, ' Thanks'),
+    ]) {
+      t.add(user: user, text: text);
+    }
+    expect(
+      '$t',
+      'You: Hello. What is the capital of France?\n\nOakai: Paris.\n\nYou: Thanks',
+    );
+  });
 }

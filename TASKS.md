@@ -1,6 +1,6 @@
 # Oakai feature tracker
 
-Updated 2026-12-24 11:05 MST. This is the task ledger for reaching parity with the ChatGPT iOS Mobbin export (screens 001–491; per-screen notes in [docs/](docs/)), with Settings → AI as Oakai's own addition. [CHECKPOINT.md](CHECKPOINT.md) holds the evidence log for the six project-plan steps, and [HAND_OFF.md](HAND_OFF.md) has resume instructions.
+Updated 2026-12-24 11:30 MST. This is the task ledger for reaching parity with the ChatGPT iOS Mobbin export (screens 001–491; per-screen notes in [docs/](docs/)), with Settings → AI as Oakai's own addition. [CHECKPOINT.md](CHECKPOINT.md) holds the evidence log for the six project-plan steps, and [HAND_OFF.md](HAND_OFF.md) has resume instructions.
 
 **Out of scope (owner decision, 2026-12-21):** subscription, plan comparison, pricing and billing screens (177–180, subscription management, billing-tied usage limits). **Proposed out of scope, awaiting the owner:** age and identity verification (010–011, 435–444) and video contribution consent (170).
 
@@ -15,9 +15,10 @@ Updated 2026-12-24 11:05 MST. This is the task ledger for reaching parity with t
 | Area | Working today | Checked |
 | --- | --- | --- |
 | Sign-in | Email and password log in, sign up, reset, log out | Emulator and Chrome, 12-21 |
+| Reply length | 4,096 tokens by default for cloud and gateway models, adjustable per model up to its maximum; a note marks replies that were cut off. Direct LM Studio has no limit unless one is chosen | Real replies from all five providers and the emulator, 12-24 |
 | Chat | Streaming Markdown, scrolling tables, code blocks, thinking blocks, waiting indicator, stop, retry, ratings, branch, temporary chat, find in chat | Emulator, except thinking blocks |
 | Attachments | Camera, photos, PDF, text and Markdown | Emulator |
-| Voice | Hands-free voice chat, dictation, read aloud with speed and pause, natural provider voices, OpenAI live voice | Hands-free opens and listens on the emulator; speech needs a phone; live voice has never completed a session |
+| Voice | Hands-free voice chat, dictation, read aloud with speed and pause, natural provider voices, OpenAI live voice | Hands-free opens and listens on the emulator; speech needs a phone; live voice held a spoken question and answer in Chrome and connected on the emulator, 12-24 |
 | Images | Create and edit with OpenAI or Gemini, templates, styles, aspect ratios | Basic creation on the emulator; the new sheet is unchecked |
 | Projects | Create, edit, delete with chats, instructions, chat list | Emulator, 12-24 (create, instructions, list, delete) |
 | Library | Documents, notes with AI revision and undo, folders, grid and list | Emulator, 12-24, except folders |
@@ -29,9 +30,11 @@ Updated 2026-12-24 11:05 MST. This is the task ledger for reaching parity with t
 
 ## Known problems, not fixed yet
 
-1. **Cloud replies stop at 1,024 output tokens**, shared with reasoning (server/index.mjs). Long answers fail, and Bedrock and LM Studio through the gateway cut off without a message. Raising it raises cost, so the owner should choose the limit.
-2. **Owner cloud keys run out of development allowance after about 21 more chats.** Each chat keeps a reservation of at least US$0.041 whatever it costs; US$0.113 of US$1 is used. Settle chats to reported usage, or raise the cap (owner decision).
-3. User-created Bedrock connections that reuse the owner's key are not counted against any cap.
+Fixed 12-24: the 1,024-token reply cap, chats that never settled to their real cost, Bedrock connections missing from the ledger, and OpenAI GPT-4 models failing on a reasoning setting they reject.
+
+1. A chat that is stopped or loses its connection keeps its full spending reservation, because the provider never reports its usage.
+2. The reply length setting is stored on each device and does not sync. On-device GGUF models stay at 512 tokens, because their context is 2,048.
+3. Live voice counts a fixed US$0.05 per session for its backend model, which is usually more than the real cost.
 4. Create image edits the latest picture in the chat even when a new one is wanted. Retrying loses the aspect ratio and style.
 5. Any "bad request" in a chat with a photo is reported as "can't read images" and blocks photos for that model until restart.
 6. Bedrock image generation is unreachable code: finish it or remove it.

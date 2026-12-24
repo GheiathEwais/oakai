@@ -22,7 +22,7 @@ The server reads these optional private settings.
 
 - LM_STUDIO_BASE_URL, LM_STUDIO_API_TOKEN, LM_STUDIO_MODEL_ID
 - AWS_REGION, AWS_BEARER_TOKEN_BEDROCK, BEDROCK_MODEL_ID, BEDROCK_ALLOW_CROSS_REGION
-- OAKAI_APPROVED_PROFILE, OAKAI_TEST_PROVIDER, OAKAI_TEST_CURRENCY, OAKAI_TEST_MAX_SPEND for the authorized Bedrock development test
+- OAKAI_APPROVED_PROFILE for the preconfigured Bedrock connection. The older OAKAI_TEST_* values are no longer read; the caps are in local.mjs.
 - OPENAI_API_KEY, OPENAI_PROJECT_ID, OPENAI_MODEL_ID
 - ANTHROPIC_API_KEY, ANTHROPIC_MODEL_ID
 - GEMINI_API_KEY, GEMINI_MODEL_ID
@@ -31,4 +31,4 @@ Run `npm start` after building the web app. Use `adb reverse tcp:7357 tcp:7357` 
 
 The development server encrypts cloud connection tokens supplied through the app. The key does not protect the contents of `.env` or the Admin SDK file. Keep these files private and outside the checkout. When moving to a new computer, plan to reconnect providers or migrate to managed keys. Do not publish this server or expose the port to the LAN. Review provider terms before accepting credentials from anyone outside your own deployment.
 
-The development budget file records conservative reservations on this machine. It does not set an AWS account billing limit. Other providers bill their own accounts for messages sent by users.
+spend.json in the private folder records spending on the owner's keys, with a cap per provider (local.mjs). Each call reserves an upper estimate and settles to the reported usage at the prices in spend.mjs. It is an estimate on this machine and does not set a billing limit with any provider. Other providers bill their own accounts for messages sent by users.

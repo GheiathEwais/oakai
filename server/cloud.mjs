@@ -73,13 +73,13 @@ export async function synthesizeSpeech(c,model,input,signal){
   const json=await res.json();
   return {audio:readGeminiAudio(json),mime:'audio/wav',voice,usage:json.usageMetadata};
 }
-export async function* streamCloud(c,{model,messages,instructions,maxTokens,signal}) {
+export async function* streamCloud(c,{model,messages,instructions,maxTokens,signal,onUsage}) {
   let body,path;
   if(c.type==='openai') {
     path='/responses';
     body={model,input:messages.map(openaiResponsesTurn),stream:true,store:false,max_output_tokens:maxTokens,
-      // Request reasoning summaries from o3/o1 models
-      reasoning:{effort:'medium',summary:'auto'},
+      // GPT-4 models reject reasoning settings.
+      ...(/^gpt-4/.test(model)?{}:{reasoning:{effort:'medium',summary:'auto'}}),
       ...(instructions?{instructions}:{})};
   }else if(c.type==='anthropic'){
     path='/messages';
@@ -93,5 +93,5 @@ export async function* streamCloud(c,{model,messages,instructions,maxTokens,sign
       generationConfig:{maxOutputTokens:maxTokens},...(instructions?{systemInstruction:{parts:[{text:instructions}]}}:{})};
   }
   const res=await request(c,path,signal,body);
-  yield* parseCloudStream(res.body);
+  yield* parseCloudStream(res.body,onUsage);
 }

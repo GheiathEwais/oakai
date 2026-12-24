@@ -109,6 +109,23 @@ class Session extends ChangeNotifier {
     }
   }
 
+  /// Reply lengths chosen on this device, in tokens, by connection and model.
+  Map<String, int> replyLimits = {};
+  int? replyLimit(String connection, String model) =>
+      replyLimits['$connection/$model'];
+  Future<void> setReplyLimit(String connection, String model, int? value) async {
+    final previous = replyLimits;
+    replyLimits = {...previous}..remove('$connection/$model');
+    if (value != null) replyLimits['$connection/$model'] = value;
+    update();
+    try {
+      await saveLocal();
+    } catch (e) {
+      replyLimits = previous;
+      problem(e);
+    }
+  }
+
   /// Moves every device-only chat into the synced history.
   Future<int> uploadDeviceChats() async {
     var moved = 0;
@@ -373,6 +390,7 @@ class Session extends ChangeNotifier {
         folders = List<Data>.from(obj['folders'] ?? []);
         libraryGridView = obj['libraryGridView'] ?? true;
         deviceOnlyChats = obj['deviceOnlyChats'] == true;
+        replyLimits = Map<String, int>.from(obj['replyLimits'] ?? {});
       }
       _vaultReady = true;
     } catch (_) {
@@ -452,6 +470,7 @@ class Session extends ChangeNotifier {
         'deviceVoiceLocale': ?deviceVoiceLocale,
         'autoReadResponses': autoReadResponses,
         'deviceOnlyChats': deviceOnlyChats,
+        'replyLimits': replyLimits,
         'speechSpeed': speechSpeed,
       }),
     );
@@ -748,7 +767,13 @@ class Session extends ChangeNotifier {
     if (model.isLocal && local == null && model.connection != 'owner-lm') {
       throw const OakError('Reconnect this device to the original model.');
     }
-    await for (final chunk in gateway.generate(model, turns, local)) {
+    await for (final chunk in gateway.generate(
+      model,
+      turns,
+      local,
+      maxTokens: replyLimit(model.connection, model.model),
+    )) {
+      if (chunk['limit'] != null) fail('OUTPUT_LIMIT');
       if (chunk['text'] case final String text) yield text;
     }
   }
@@ -1180,8 +1205,10 @@ class Session extends ChangeNotifier {
             context,
             local,
             instructions: instructions,
+            maxTokens: replyLimit(active.connection, active.model),
           )) {
             if (_cancelled || _disposed) break;
+            if (chunk['limit'] != null) reply['cut'] = true;
             if (chunk['text'] != null) reply['text'] += chunk['text'];
             if (chunk['thinking'] != null) {
               reply['thinking'] = (reply['thinking'] ?? '') + chunk['thinking'];
@@ -1203,7 +1230,9 @@ class Session extends ChangeNotifier {
           await stream();
         }
       }
-      if (reply['text'] == '' && !_cancelled) fail('NO_TEXT');
+      if (reply['text'] == '' && !_cancelled) {
+        fail(reply['cut'] == true ? 'OUTPUT_LIMIT' : 'NO_TEXT');
+      }
     } catch (e) {
       if (!_cancelled) error = friendly(e);
     } finally {

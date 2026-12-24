@@ -1,6 +1,6 @@
 # Oakai checkpoint
 
-Updated 2026-12-24 at 11:05 MST, application commit c4822f5 (0.2.0+2). This is the evidence ledger for the six project-plan steps; [TASKS.md](TASKS.md) tracks features. The development build works on the Android emulator. Chrome was last checked on 12-21, with an older build. A production release remains unapproved. Engineering owns implementation and checks. The owner controls external credentials, device access and any spending or deployment changes.
+Updated 2026-12-24 at 11:30 MST (0.2.0+2). This is the evidence ledger for the six project-plan steps; [TASKS.md](TASKS.md) tracks features. The development build works on the Android emulator. In Chrome, the current build passed sign-in, sync, one chat and live voice; other web journeys were last checked 12-21. A production release remains unapproved. Engineering owns implementation and checks. The owner controls external credentials, device access and any spending or deployment changes.
 
 | ID | State | Verified evidence | Remaining gate |
 | --- | --- | --- | --- |
@@ -9,7 +9,7 @@ Updated 2026-12-24 at 11:05 MST, application commit c4822f5 (0.2.0+2). This is t
 | 03 Connections and agents | Partial | All five provider types returned text (12-21). Agents synced across devices and were denied to a second user. LM Studio management lists real models (12-24). | Key rotation per provider, two accounts on one provider, agent file permissions, a denied-tool test. LM Studio load, unload and download against a real server. The only agent tool is local time. |
 | 04 Local inference | Verified on emulator and browser | Import, verified download and offline replies on Android and Chrome (12-21). A Hugging Face download finished after the app process was killed, and the model then replied (12-24). | Physical Android hardware, offline cold start, network loss during a download, gated and split models, memory limits. |
 | 05 Chat workflows | Partial | See the 12-24 table below and TASKS.md. | 0 of 36 tracked tasks are fully verified. Web checks, voice on a phone, and the missing features in TASKS.md. |
-| 06 Release checks | Development build only | 96 app tests and 24 server tests pass; the analyzer reports no errors or warnings (10 info notes). Debug APK and web release built 12-24. | Release signing, hosting with HTTPS, production key storage, account deletion, automated checks, accessibility, physical-phone and iOS acceptance. |
+| 06 Release checks | Development build only | 99 app tests and 29 server tests pass; the analyzer reports no errors or warnings (11 info notes). Debug APK and web release built 12-24. | Release signing, hosting with HTTPS, production key storage, account deletion, automated checks, accessibility, physical-phone and iOS acceptance. |
 
 ## Check of the current build, Android emulator (2026-12-24, 10:47–11:02 MST)
 
@@ -27,7 +27,18 @@ Disposable test user, Bedrock Haiku, dark theme unless noted. Screenshots are qa
 | Background download | A 97 MiB model finished after the app process was killed, and it generated a reply. Verified. |
 | Hands-free voice | Opens, listens, keeps the screen on, releases it on exit. Speech not tested: no microphone input on the emulator. |
 
-Not checked: the web build in a browser, a physical phone, OpenAI live voice (a paid session), natural Read aloud, the image sheet, a rejected photo, photo crop, archive reader, folders on screen, and saving an edited project.
+## Reply limits, spending and live voice (2026-12-24, 11:10–11:30 MST)
+
+| Check | Result |
+| --- | --- |
+| Reply limit through the gateway | OpenAI, Anthropic, Gemini and Bedrock each answered at the default. At 700 tokens OpenAI returned a cut-off reply marked as limited; the other three used the limit on thinking and returned the clear limit error. gpt-6-luna wrote 10,832 characters at the default. Direct adapter check on LM Studio: the limit is reported. |
+| Reply length setting | Emulator: chosen for chat-latest, kept after a force-stop, applied to the next reply (cost matched 1,024 tokens), note shown under the reply (qa-24-cut.png). |
+| Real cost | A one-word reply counted US$0.000004–0.0006 instead of US$0.041. |
+| Live voice, Android | Connected, reached Listening, ended and settled. No speech: the emulator has no microphone input. |
+| Live voice, Chrome | A recorded question ("What is the capital of France?") was heard and answered "Paris"; ready in 5 seconds after the network wait was cut from 10 to 2 seconds. The transcript joining fix made afterwards is covered by a test only. |
+| Web app | Sign-in, synced chats and a chat-latest reply with a table, with no console errors. |
+
+Not checked: other web journeys, a physical phone, natural Read aloud, the image sheet, a rejected photo, photo crop, archive reader, folders on screen, and saving an edited project.
 
 ## Earlier evidence and limits (2026-12-21)
 

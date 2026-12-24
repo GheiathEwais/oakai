@@ -1676,6 +1676,14 @@ class _ChatViewState extends State<ChatView>
             }
           },
         ),
+        if (m['cut'] == true)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Text(
+              'Stopped at the reply limit. To get longer replies, raise Reply length for this model in AI settings.',
+              style: TextStyle(fontSize: 13, height: 1.35, color: muted),
+            ),
+          ),
         if (!last || !s.sending) ...[
           if (voice.speaking && reading == text)
             Padding(

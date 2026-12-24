@@ -7,12 +7,13 @@ import { once } from 'node:events';
 import { initializeApp, cert } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
-import { env, check, lm, aws, listLocal, streamLocal, openSecret, seal, reserveTest, reserveCloud, usesOwnerKey } from './local.mjs';
+import { env, check, lm, aws, listLocal, streamLocal, openSecret, seal, checkApproved, reserveCloud, usesOwnerKey } from './local.mjs';
 import { listBedrock, streamBedrock, generateBedrockImage } from './bedrock.mjs';
 import { cloudDefaults, listCloud, streamCloud, generateImage, synthesizeSpeech, createLiveSession, cloudHeaders } from './cloud.mjs';
 import { LIVE_MODEL, LIVE_RESERVE, LIVE_SECONDS, liveRequest, readLiveSession, superviseLive } from './live.mjs';
 import { OVERRIDE_KINDS, mergeOverrides } from './overrides.mjs';
-import { pickTools } from './catalog.mjs';
+import { chatCost, chatReserve } from './spend.mjs';
+import { knownMaxOutput, pickTools } from './catalog.mjs';
 import { SHAPES, MAX_SPEECH_CHARS } from './media.mjs';
 import { MAX_BODY_BYTES, MAX_IMAGES_PER_CHAT, parseImages } from './images.mjs';
 
@@ -38,7 +39,9 @@ function serve(path,res) {
 }
 function clean(c) {
   return {id:c.id,name:c.name,type:c.type,region:c.region||'',modelId:c.modelId||'',
-    allowCrossRegion:!!c.allowCrossRegion,managed:!!c.managed,models:c.models||[],tools:c.tools||{}};
+    allowCrossRegion:!!c.allowCrossRegion,managed:!!c.managed,
+    // Connections saved before reply limits existed don't list a maximum.
+    models:(c.models||[]).map(m=>{const max=m.maxOutput??knownMaxOutput(c.type,m.id);return max?{...m,maxOutput:max}:m}),tools:c.tools||{}};
 }
 async function lookup(uid,id) {
   check(typeof id==='string'&&/^[a-z0-9-]{1,64}$/.test(id));
@@ -62,6 +65,7 @@ async function describe(config,signal) {
   for(const m of models) {
     const available=m.available!==false && m.streaming!==false && (!m.crossRegion||config.allowCrossRegion);
     distinct.set(m.id,{id:m.id,name:m.name||m.id,crossRegion:!!m.crossRegion,available,
+      ...(m.maxOutput?{maxOutput:m.maxOutput}:{}),
       ...(m.vision!=null?{vision:m.vision}:{}),...(m.search?{search:true}:{}),...(m.retiring?{retiring:true}:{}),
       enabled:available && (config.modelId? m.id===config.modelId : m.enabled!==false)});
   }
@@ -160,6 +164,8 @@ async function image(uid,body,signal,res){
   if(config.type==='bedrock'){
     // Bedrock image models (Titan, Stability) use InvokeModel, not ConverseStream
     const {width,height}=SHAPES[shape]||SHAPES.square;
+    // AWS returns no usage here, so this upper price stays counted.
+    reserveCloud(config,150000);
     result=await generateBedrockImage(config,model,{prompt:styledPrompt,width,height},signal);
   }else{
     const settle=reserveCloud(config,config.type==='openai'?250000:150000);
@@ -197,14 +203,17 @@ async function readBody(req,limit=320000) {
   check(data && typeof data==='object' && !Array.isArray(data));return data;
 }
 const activeChats=new Set();
+const DEFAULT_REPLY=4096;
 async function chat(uid,body,signal,res) {
-  const {connectionId,model,messages,instructions=''}=body;
+  const {connectionId,model,messages,instructions='',maxTokens=DEFAULT_REPLY}=body;
   check(!activeChats.has(uid),'BUSY');
   activeChats.add(uid);
+  let beat;
   try {
     const c=await lookup(uid,connectionId);
     check(typeof model==='string'&&model.length>0 && model.length<=256 && typeof instructions==='string'&&instructions.length<=34000);
     check(Array.isArray(messages)&&messages.length>=1&&messages.length<=80&&messages.at(-1)?.role==='user');
+    check(Number.isSafeInteger(maxTokens)&&maxTokens>=256);
     let imageCount=0;
     const items=messages.map(m=>{
       check(['user','assistant'].includes(m.role)&&typeof m.content==='string'&&m.content.trim().length>0);
@@ -215,20 +224,30 @@ async function chat(uid,body,signal,res) {
     });
     check(imageCount<=MAX_IMAGES_PER_CHAT,'BAD_IMAGE');
     const metadata = c.managed ? ownerCache.get(c.id) || await describe(c,signal) : c;
-    check(metadata.models.some(m=>m.id===model&&m.available),'MODEL_MISSING');
-    const input={messages:items,instructions,model,signal,maxTokens:1024};
-    if(c.type==='bedrock'&&c.managed)reserveTest(c,input);
-    // Upper estimate for the owner-key ledger: about 2 micro-USD per input
-    // byte and 40 per output token covers the priciest listed chat models.
-    if(['openai','anthropic','gemini'].includes(c.type)){
-      reserveCloud(c,2*Buffer.byteLength(JSON.stringify([instructions,items.map(m=>m.content)]))+40*input.maxTokens+20000*imageCount);
-    }
+    const listed=metadata.models.find(m=>m.id===model&&m.available);
+    check(listed,'MODEL_MISSING');
+    let usage;
+    const input={messages:items,instructions,model,signal,
+      maxTokens:Math.min(maxTokens,listed.maxOutput??knownMaxOutput(c.type,model)??128000),
+      onUsage:u=>{usage={...usage,...u}}};
+    if(c.type==='bedrock'&&c.managed)checkApproved(c,model);
+    const settle=c.type==='lmstudio'?()=>{}:reserveCloud(c,chatReserve(c.type,model,{
+      bytes:Buffer.byteLength(JSON.stringify([instructions,items.map(m=>m.content)])),
+      turns:items.length,images:imageCount,maxTokens:input.maxTokens}));
     const stream=(c.type==='lmstudio'?streamLocal:c.type==='bedrock'?streamBedrock:streamCloud)(c,input);
     res.writeHead(200,{'Content-Type':'application/x-ndjson','Cache-Control':'no-store','X-Accel-Buffering':'no'});
     res.flushHeaders();
-    let count=0;
+    // A long silent think must not look like a dead connection.
+    beat=setInterval(()=>res.write('\n'),20000);
+    let count=0,cut=false;
     try {
-      for await (const chunk of stream) {
+      // A reply that ends at the limit is still worth keeping.
+      const pieces=(async function*(){
+        try{yield* stream}
+        catch(e){if(e.code!=='OUTPUT_LIMIT')throw e;cut=true}
+        if(!signal.aborted)settle(chatCost(c.type,model,usage));
+      })();
+      for await (const chunk of pieces) {
         if(signal.aborted)return;
         if(!chunk)continue;
         // chunk is either a string (text) or {thinking: string}
@@ -239,14 +258,16 @@ async function chat(uid,body,signal,res) {
         if(!res.write(JSON.stringify(msg)+'\n'))await once(res,'drain',{signal});
       }
     } catch(e) {
+      // A rejected request is not billed.
+      if(count===0&&['BAD_REQUEST','BAD_KEY','ACCESS','MODEL_MISSING','QUOTA','BEDROCK_INPUT','BEDROCK_ACCESS','BEDROCK_THROTTLED','BEDROCK_MODEL'].includes(e.code))settle(0);
       // Providers reject image input for text-only models with a generic
       // bad-request; name the actual remedy instead.
       if(imageCount>0&&count===0&&['BAD_REQUEST','BEDROCK_INPUT'].includes(e.code))check(false,'NO_VISION');
       throw e;
     }
-    check(count>0,'NO_TEXT');
-    res.end('{"done":true}\n');
-  } finally {activeChats.delete(uid)}
+    check(count>0,cut?'OUTPUT_LIMIT':'NO_TEXT');
+    res.end(JSON.stringify(cut?{done:true,limit:true}:{done:true})+'\n');
+  } finally {clearInterval(beat);activeChats.delete(uid)}
 }
 async function api(req,res,path,signal) {
   const token=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
@@ -315,7 +336,7 @@ async function api(req,res,path,signal) {
 const server=createServer(async(req,res)=>{
   const interrupt=new AbortController();
   res.on('close',()=>interrupt.abort());
-  const signal=AbortSignal.any([interrupt.signal,AbortSignal.timeout(180000)]);
+  const signal=AbortSignal.any([interrupt.signal,AbortSignal.timeout(req.url==='/api/chat'?1800000:180000)]);
   try {
     check(['localhost:7357','127.0.0.1:7357'].includes(req.headers.host),'HOST');
     if(req.headers.origin)check(['http://localhost:7357','http://127.0.0.1:7357'].includes(req.headers.origin),'HOST');

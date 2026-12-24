@@ -6,6 +6,7 @@ import { BedrockRuntimeClient, ConverseStreamCommand, InvokeModelCommand } from 
 import { bedrockImageBlocks } from './images.mjs';
 
 const messages = {
+  OUTPUT_LIMIT: 'The reply reached its token limit.',
   BEDROCK_CONFIG: 'Provide a Bedrock API key and a valid AWS Region.',
   BEDROCK_INPUT: 'Check the messages and generation settings for this model.',
   BEDROCK_MODEL: 'Choose an available text model that supports streaming.',
@@ -246,8 +247,9 @@ export function converseInput({ model, messages, instructions, maxTokens }) {
   return input;
 }
 
-export async function* bedrockText(events, signal) {
+export async function* bedrockText(events, signal, onUsage) {
   let stopped = false;
+  let cut = false;
   let hasText = false;
   if (!events) throw new BedrockError('BEDROCK_STREAM');
   for await (const event of events) {
@@ -260,7 +262,11 @@ export async function* bedrockText(events, signal) {
       if (['guardrail_intervened', 'content_filtered'].includes(reason)) throw new BedrockError('BEDROCK_FILTERED');
       if (stopped || !['end_turn', 'stop_sequence', 'max_tokens'].includes(reason)) throw new BedrockError('BEDROCK_STREAM');
       stopped = true;
+      cut = reason === 'max_tokens';
     }
+    // Usage follows the stop event.
+    const usage = event.metadata?.usage;
+    if (usage) onUsage?.({ input: usage.inputTokens, output: usage.outputTokens });
     const text = event.contentBlockDelta?.delta?.text;
     if (typeof text === 'string' && text.length) {
       if (stopped) throw new BedrockError('BEDROCK_STREAM');
@@ -268,6 +274,7 @@ export async function* bedrockText(events, signal) {
       yield text;
     }
   }
+  if (cut) throw new BedrockError('OUTPUT_LIMIT');
   if (!stopped || !hasText) throw new BedrockError('BEDROCK_STREAM');
 }
 
@@ -292,7 +299,7 @@ export async function* streamBedrock(config, request) {
     }
     runtime = new BedrockRuntimeClient(bedrockOptions(config, true));
     const { stream } = await runtime.send(new ConverseStreamCommand(input), { abortSignal: signal });
-    yield* bedrockText(stream, signal);
+    yield* bedrockText(stream, signal, request.onUsage);
   } catch (error) { throw safeError(error, signal); }
   finally {
     control.destroy();
