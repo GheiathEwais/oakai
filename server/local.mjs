@@ -1,17 +1,11 @@
-import { readFileSync } from 'node:fs';
-import { parseEnv } from 'node:util';
-import { join } from 'node:path';
-import { homedir } from 'node:os';
-import { execFileSync } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { chatCompletionsTurn } from './images.mjs';
 import { check } from './check.mjs';
 import { createLedger } from './spend.mjs';
+import { env, providerKey } from './settings.mjs';
+import { updateSpending } from './firebase.mjs';
 
-export const configDir = join(homedir(),'.config','oakai');
-export const env = parseEnv(readFileSync(join(configDir,'.env'),'utf8'));
-export { check };
-check(env.FIREBASE_PROJECT_ID==='oakai-app' && env.OAKAI_OWNER_UID, 'SETUP');
+export { check, env };
 const profile = env.BEDROCK_MODEL_ID;
 export const lm = {
   type:'lmstudio', id:'owner-lm', name:'LM Studio', token:env.LM_STUDIO_API_TOKEN,
@@ -28,42 +22,29 @@ export const aws = {
 // They apply to every connection that uses one of these keys, including a
 // test user's.
 const million=1000000;
-const reserve=createLedger(join(configDir,'spend.json'),
+const ledger=createLedger(updateSpending,
   {openai:5*million,anthropic:5*million,gemini:5*million,bedrock:10*million});
 const ownerKeys=new Set([env.OPENAI_API_KEY,env.ANTHROPIC_API_KEY,env.GEMINI_API_KEY,aws.token].filter(Boolean));
 export const usesOwnerKey=config=>ownerKeys.has(config.token);
-/** Returns a function that settles the reservation to the real cost. */
-export function reserveCloud(config,amount){
-  return usesOwnerKey(config)?reserve(config.type,amount):()=>{};
+/** Resolves to a function that settles the reservation to the real cost. */
+export async function reserveCloud(config,amount){
+  return usesOwnerKey(config)?ledger.reserve(config.type,amount):async()=>{};
 }
+export const settleCloud=ledger.settle;
 export function checkApproved(config,model){
   check(config.modelId===env.OAKAI_APPROVED_PROFILE&&config.modelId===model
     &&/^us\.anthropic\.claude-haiku-5-5/.test(model),'TEST_POLICY');
 }
 
-let key;
-function readKey() {
-  if (key) return key;
-  check(process.platform==='win32','KEY_UNAVAILABLE');
-  const script = '$ErrorActionPreference="Stop"; Add-Type -AssemblyName System.Security; '+
-    '$file=Join-Path $HOME ".config\\oakai\\provider-key.dpapi"; '+
-    '$data=[Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($file),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser); '+
-    '[Console]::OpenStandardOutput().Write($data,0,$data.Length)';
-  const bytes=execFileSync(join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe'),
-    ['-NoProfile','-NonInteractive','-Command',script],{windowsHide:true,timeout:12000,stdio:['ignore','pipe','ignore']});
-  check(bytes.length===32,'KEY_UNAVAILABLE');
-  key=bytes;
-  return key;
-}
 export function seal(token, context) {
-  const nonce=randomBytes(12), cipher=createCipheriv('aes-256-gcm',readKey(),nonce);
+  const nonce=randomBytes(12), cipher=createCipheriv('aes-256-gcm',providerKey(),nonce);
   cipher.setAAD(Buffer.from(context));
   const data=Buffer.concat([cipher.update(token,'utf8'),cipher.final()]);
   return Buffer.concat([nonce,cipher.getAuthTag(),data]).toString('base64');
 }
 export function openSecret(box, context) {
   const data=Buffer.from(box,'base64');
-  const d=createDecipheriv('aes-256-gcm',readKey(),data.subarray(0,12));
+  const d=createDecipheriv('aes-256-gcm',providerKey(),data.subarray(0,12));
   d.setAuthTag(data.subarray(12,28));
   d.setAAD(Buffer.from(context));
   return Buffer.concat([d.update(data.subarray(28)),d.final()]).toString('utf8');

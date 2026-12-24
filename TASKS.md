@@ -1,12 +1,12 @@
 # Oakai feature tracker
 
-Updated 2026-12-24 11:30 MST. This is the task ledger for reaching parity with the ChatGPT iOS Mobbin export (screens 001–491; per-screen notes in [docs/](docs/)), with Settings → AI as Oakai's own addition. [CHECKPOINT.md](CHECKPOINT.md) holds the evidence log for the six project-plan steps, and [HAND_OFF.md](HAND_OFF.md) has resume instructions.
+Updated 2026-12-24 12:00 MST. This is the task ledger for reaching parity with the ChatGPT iOS Mobbin export (screens 001–491; per-screen notes in [docs/](docs/)), with Settings → AI as Oakai's own addition. [CHECKPOINT.md](CHECKPOINT.md) holds the evidence log for the six project-plan steps, and [HAND_OFF.md](HAND_OFF.md) has resume instructions.
 
-**Out of scope (owner decision, 2026-12-21):** subscription, plan comparison, pricing and billing screens (177–180, subscription management, billing-tied usage limits). **Proposed out of scope, awaiting the owner:** age and identity verification (010–011, 435–444) and video contribution consent (170).
+**Out of scope (owner decision, 2026-12-21):** subscription, plan comparison, pricing and billing screens (177–180, subscription management, billing-tied usage limits). **Out of scope (owner decision, 2026-12-24):** age and identity verification (010–011, 435–444). Video contribution consent (170) is still an open question.
 
 **States:** READY → IN_PROGRESS → IMPLEMENTED → IN_VERIFICATION → VERIFIED, plus BLOCKED (with reason) and DEFERRED (with decision). VERIFIED requires on-screen evidence on Android, plus web where applicable, and passing checks. Writing the code alone is not enough.
 
-**Strict completion:** 0 / 36 required tasks VERIFIED (A 21, B 5, C 10). Earlier versions said 31, which left out Group B. By state: 4 IN_VERIFICATION (A1–A3 and A10, verified on the Android emulator with web pending), 3 IMPLEMENTED (A12, A16, A17), 16 IN_PROGRESS (14 in Group A, B1 and B5), 3 READY (B2–B4), 10 BLOCKED (all of Group C). Group D (remote coding) is a separate optional milestone. Reference coverage in docs/: 64 partial and 82 missing of 146 journeys; none is signed off.
+**Strict completion:** 0 / 36 required tasks VERIFIED (A 21, B 5, C 10). Earlier versions said 31, which left out Group B. By state: 4 IN_VERIFICATION (A1–A3 and A10, verified on the Android emulator with web pending), 3 IMPLEMENTED (A12, A16, A17), 16 IN_PROGRESS (14 in Group A, B1 and B5), 3 READY (B2–B4), 10 in Group C approved by the owner on 12-24 (C8 READY; the others BLOCKED on the item in their row). Group D (remote coding) was approved the same day and is not scoped yet. Reference coverage in docs/: 64 partial and 82 missing of 146 journeys; none is signed off.
 
 ## Built so far
 
@@ -86,24 +86,24 @@ Current picks: OpenAI image gpt-image-2.6-flare, speech gpt-4o-mini-tts, transcr
 | B2 | Image editing: comment, resize, remove area, sketch, stickers | 077–118 | READY | Not blocked: editing models already work through B1. To build: comments, resize, brush mask, sketch and stickers, plus a mask field on the gateway. |
 | B3 | Web search with inline sources | 140–146 | READY | Not blocked: OpenAI, Anthropic and Gemini offer search and the catalog detects it. To build: send the tool, read citations, show sources, count search cost. Bedrock and local models would need a separate search API. |
 | B4 | Deep research: plan, progress, report, export | 120–139 | READY | Start after B3. Needs a job runner in the gateway and a spending limit from the owner. |
-| B5 | Natural voices and real-time voice | 156–161 | IN_PROGRESS | Done: natural speech for OpenAI and Gemini. Live voice (OpenAI GPT-Live) repaired 12-24 against the current docs: request, events, hang-up, Search setting, and a five-minute limit with US$0.30 reserved on owner keys. Pending: a first real session (paid, needs owner approval), phone check of natural Read aloud, saving the live transcript, Gemini Live. |
+| B5 | Natural voices and real-time voice | 156–161 | IN_PROGRESS | Done: natural speech for OpenAI and Gemini. Live voice (OpenAI GPT-Live) repaired 12-24 against the current docs: request, events, hang-up, Search setting, and a five-minute limit with US$0.30 reserved on owner keys. A real session worked in Chrome on 12-24. Pending: phone checks of live voice and natural Read aloud, saving the live transcript, Gemini Live. |
 
-## Group C — needs new services or an owner decision
+## Group C — approved by the owner 2026-12-24
 
 | ID | Task | Screens | State | Needs |
 | --- | --- | --- | --- | --- |
-| C1 | Shareable chat links with preview and revocation | 036–041 | BLOCKED | Hosting approval and access rules |
-| C2 | Shared projects: invites, roles, link access | 240–250 | BLOCKED | Invite email service and cross-account rules |
-| C3 | Scheduled tasks and notifications | 265–284 | BLOCKED | Server scheduler and push (billable; approval) |
-| C4 | Connected apps directory and consent | 285–312 | BLOCKED | Per-service OAuth registration |
-| C5 | Public agent directory | 313–330 | BLOCKED | Publishing and moderation decision |
-| C6 | Security: MFA, passkeys, device approval, email codes | 005, 008–009, 454–456, 482, 487–488 | BLOCKED | Firebase Identity Platform features (may be billable) |
-| C7 | Bug reporting with screenshot consent | 258–262, 474–479 | BLOCKED | A report destination |
-| C8 | Android home-screen widgets | 491 | BLOCKED | Decision on entry points |
-| C9 | Onboarding extras: biometrics, notifications, intros | 012–015 | BLOCKED | Depends on C3, C6, B1 |
-| C10 | Additional sign-in providers | 001–004, 481 | BLOCKED | Google or Apple sign-in registration |
+| C1 | Shareable chat links with preview and revocation | 036–041 | BLOCKED | Hosting online, then access rules |
+| C2 | Shared projects: invites, roles, link access | 240–250 | BLOCKED | Hosting online. Invite links need no email service; emailed invites would |
+| C3 | Scheduled tasks and notifications | 265–284 | BLOCKED | Hosting online, Firebase Cloud Messaging, and a monthly limit for scheduled AI replies |
+| C4 | Connected apps directory and consent | 285–312 | BLOCKED | Owner picks the services; each needs its own OAuth registration |
+| C5 | Public agent directory | 313–330 | BLOCKED | Owner decides who may publish and who reviews |
+| C6 | Security: MFA, passkeys, device approval, email codes | 005, 008–009, 454–456, 482, 487–488 | BLOCKED | Identity Platform upgrade; email codes also need an email sender and SMS is paid |
+| C7 | Bug reporting with screenshot consent | 258–262, 474–479 | BLOCKED | Owner picks where reports go (default: a private Firestore collection) |
+| C8 | Android home-screen widgets | 491 | READY | Nothing external |
+| C9 | Onboarding extras: biometrics, notifications, intros | 012–015 | BLOCKED | Biometrics need nothing; notifications follow C3 |
+| C10 | Additional sign-in providers | 001–004, 481 | BLOCKED | Google: enable the provider and register the signing fingerprint. Apple: paid developer membership |
 
-## Group D — optional milestone: remote coding against a desktop (331–416, about 85 screens)
+## Group D — approved 2026-12-24, not scoped: remote coding against a desktop (331–416, about 85 screens)
 
 Not started. This is essentially a separate product: desktop pairing, a job runner, diffs and approvals. It will be scoped with the owner after Groups A–C.
 
@@ -123,3 +123,4 @@ Not started. This is essentially a separate product: desktop pairing, a job runn
 - 2026-12-24 morning: Merged hands-free voice (5efdcc7); the downloads and LM Studio branches were merged 12-23. All three are fully contained in main.
 - 2026-12-24 11:05: Review and repair. The session note claiming that the rules were deployed and an APK built earlier today was wrong; the live rules still dated from 12-20. Fixed: voice tests that no longer compiled, project saving, counts and deletion, Library list crash and folder contents, notes undo, note revision with on-device models, live voice, tool overrides that could not be cleared or were erased, phone sidebar actions, auto-read with Voice off, an endless spinner in Custom instructions. The owner approved the Firestore rules after seeing the difference; deployed 10:46 and read back identical. Nine access checks passed, including another user's data and signed-out access. Tests: 96 app and 24 server. New debug APK and web build. Emulator results are in CHECKPOINT.md. Bedrock QA calls: 9. No owner-key cloud spend.
 - 2026-12-24: Owner decisions: local-model chats sync by default; main is pushed to GitHub.
+- 2026-12-24 12:00: Owner decisions: the finished app must not depend on the owner's computer (Firebase or Vercel); the ten Group C features and Group D are approved; no age or identity checks. Firebase was chosen because its functions can run 60 minutes (Vercel's free plan stops at 5) and sign-in and data are already there. The gateway now also runs as a Firebase function and was tested through that entry point on this computer. It is **not deployed**. Steps are in server/README.md.

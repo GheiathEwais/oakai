@@ -1,5 +1,4 @@
 // Prices and the development spending ledger for the owner's own keys.
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { check } from './check.mjs';
 
 // US$ per million tokens, which equals micro-USD per token: [input, cached
@@ -93,26 +92,35 @@ export function chatReserve(type, model, { bytes, turns, images, maxTokens }) {
 }
 
 /** Reserves before each paid call and settles to the real cost afterwards.
- * A call that never reports its usage keeps its whole reservation. */
-export function createLedger(file, caps) {
-  const update = (provider, change) => {
-    const all = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+ * A call that never reports its usage keeps its whole reservation. `update`
+ * applies a change to all totals in one transaction. */
+export function createLedger(update, caps) {
+  const change = (provider, edit) => update(all => {
     const row = all[provider] ?? { microUSD: 0, calls: 0 };
     check(Number.isSafeInteger(row.microUSD) && row.microUSD >= 0, 'TEST_BUDGET');
-    writeFileSync(file + '.new', JSON.stringify({ ...all, [provider]: change(row) }));
-    renameSync(file + '.new', file);
+    return { ...all, [provider]: edit(row) };
+  });
+  // `id` makes a settlement that may be delivered twice count once.
+  const settle = async (provider, reserved, actual, id) => {
+    if (!Number.isSafeInteger(actual) || actual < 0) return;
+    // A reply must not fail because its bookkeeping did; the reservation stays.
+    await change(provider, r => id && r.settled?.includes(id) ? r : { ...r,
+      microUSD: Math.max(0, r.microUSD - reserved + actual),
+      ...(id ? { settled: [...(r.settled ?? []), id].slice(-50) } : {}) })
+      .catch(() => console.error('Spending could not be settled for ' + provider));
   };
-  return (provider, amount) => {
+  const reserve = async (provider, amount) => {
     check(Number.isSafeInteger(amount) && amount > 0 && caps[provider] > 0, 'TEST_POLICY');
-    update(provider, r => {
+    await change(provider, r => {
       check(r.microUSD + amount <= caps[provider], 'TEST_BUDGET');
-      return { microUSD: r.microUSD + amount, calls: r.calls + 1 };
+      return { ...r, microUSD: r.microUSD + amount, calls: r.calls + 1 };
     });
     let settled = false;
-    return actual => {
+    return async actual => {
       if (settled || !Number.isSafeInteger(actual) || actual < 0) return;
       settled = true;
-      update(provider, r => ({ ...r, microUSD: Math.max(0, r.microUSD - amount + actual) }));
+      await settle(provider, amount, actual);
     };
   };
+  return { reserve, settle };
 }

@@ -45,25 +45,29 @@ export function readLiveSession(json) {
 
 /** Follows an owner-key session from the server so the time limit holds even
  * if the app never hangs up, and settles the ledger to the reported time.
- * If the final usage never arrives the full reservation stays counted. */
+ * If the final usage never arrives the full reservation stays counted.
+ * Resolves to whether the session was seen to end. */
 export function superviseLive({ id, headers, settle, seconds = LIVE_SECONDS, Socket = WebSocket }) {
-  let timer, socket;
-  try {
-    socket = new Socket(`wss://api.openai.com/v1/live/sessions/${encodeURIComponent(id)}/attach`, { headers });
-  } catch { return; }
-  const hangUp = () => { try { socket.send('{"type":"session.close"}'); } catch { /* already closed */ } };
-  // Before the socket opens send() throws, so the limit is applied on open too.
-  let due = false;
-  timer = setTimeout(() => { due = true; hangUp(); }, seconds * 1000);
-  socket.addEventListener('open', () => { if (due) hangUp(); });
-  socket.addEventListener('message', ({ data }) => {
-    let event;
-    try { event = JSON.parse(data); } catch { return; }
-    if (event.type !== 'session.closed') return;
-    const used = event.usage?.seconds;
-    if (Number.isFinite(used) && used >= 0) settle(liveCost(used));
-    socket.close();
+  return new Promise(resolve => {
+    let socket, closed = false, due = false;
+    try {
+      socket = new Socket(`wss://api.openai.com/v1/live/sessions/${encodeURIComponent(id)}/attach`, { headers });
+    } catch { return resolve(false); }
+    const hangUp = () => { try { socket.send('{"type":"session.close"}'); } catch { /* already closed */ } };
+    // Before the socket opens send() throws, so the limit is applied on open too.
+    const timer = setTimeout(() => { due = true; hangUp(); }, Math.max(0, seconds) * 1000);
+    socket.addEventListener('open', () => { if (due) hangUp(); });
+    socket.addEventListener('message', async ({ data }) => {
+      let event;
+      try { event = JSON.parse(data); } catch { return; }
+      if (event.type !== 'session.closed' || closed) return;
+      closed = true;
+      const used = event.usage?.seconds;
+      if (Number.isFinite(used) && used >= 0) await settle(liveCost(used));
+      socket.close();
+      resolve(true);
+    });
+    socket.addEventListener('close', () => { clearTimeout(timer); if (!closed) resolve(false); });
+    socket.addEventListener('error', () => {});
   });
-  socket.addEventListener('close', () => clearTimeout(timer));
-  socket.addEventListener('error', () => {});
 }

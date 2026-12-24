@@ -1,8 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { chatCost, chatReserve, createLedger } from '../spend.mjs';
 import { parseCloudStream } from '../cloud-stream.mjs';
 import { bedrockText } from '../bedrock.mjs';
@@ -59,21 +56,31 @@ test('Bedrock keeps the text of a cut-off reply, then reports the limit and usag
   assert.deepEqual(usage, { input: 4, output: 2 });
 });
 
-test('the ledger keeps a separate cap per provider and settles once', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'oakai-'));
-  try {
-    const file = join(dir, 'spend.json');
-    const reserve = createLedger(file, { openai: 1000, gemini: 1000 });
-    const read = () => JSON.parse(readFileSync(file, 'utf8'));
-    const settle = reserve('openai', 900);
-    assert.throws(() => reserve('openai', 200), { code: 'TEST_BUDGET' });
-    reserve('gemini', 1000);
-    settle(null);
-    settle(50);
-    settle(0);
-    assert.deepEqual(read(), { openai: { microUSD: 50, calls: 1 }, gemini: { microUSD: 1000, calls: 1 } });
-    assert.throws(() => reserve('other', 1), { code: 'TEST_POLICY' });
-  } finally { rmSync(dir, { recursive: true }); }
+test('the ledger keeps a separate cap per provider and settles once', async () => {
+  let totals = {};
+  const { reserve, settle: settleLater } = createLedger(async change => { totals = change(totals); }, { openai: 1000, gemini: 1000 });
+  const settle = await reserve('openai', 900);
+  await assert.rejects(reserve('openai', 200), { code: 'TEST_BUDGET' });
+  await reserve('gemini', 1000);
+  await settle(null);
+  await settle(50);
+  await settle(0);
+  assert.deepEqual(totals, { openai: { microUSD: 50, calls: 1 }, gemini: { microUSD: 1000, calls: 1 } });
+  await settleLater('gemini', 1000, 10);
+  assert.equal(totals.gemini.microUSD, 10);
+  await reserve('gemini', 500);
+  await settleLater('gemini', 500, 100, 'call');
+  await settleLater('gemini', 500, 100, 'call');
+  assert.equal(totals.gemini.microUSD, 110);
+  await assert.rejects(reserve('other', 1), { code: 'TEST_POLICY' });
+});
+
+test('a reply survives when its cost cannot be saved', async () => {
+  let fail = false;
+  const { reserve } = createLedger(async change => { if (fail) throw new Error('offline'); change({}); }, { openai: 10 });
+  const settle = await reserve('openai', 5);
+  fail = true;
+  await settle(1);
 });
 
 test('reserves cover the full reply, and known limits match the docs', () => {

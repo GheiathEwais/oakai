@@ -136,7 +136,8 @@ class Gateway {
     final token = await user.getIdToken();
     if (token == null) fail('AUTH');
     const server = String.fromEnvironment('OAKAI_API_ORIGIN');
-    final origin = kIsWeb
+    // A web build without a server address uses the site that serves it.
+    final origin = kIsWeb && server.isEmpty
         ? Uri.base
         : Uri.parse(
             server.isEmpty && kDebugMode ? 'http://127.0.0.1:7357' : server,

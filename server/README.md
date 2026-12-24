@@ -1,6 +1,6 @@
 # Oakai development server
 
-Use Node 24+ on Windows with `npm ci` in this directory. `npm test` runs adapter tests without credentials. The server binds only to 127.0.0.1 on port 7357 and serves the Flutter web release from `build/web` alongside authenticated requests.
+Use Node 24+ on Windows with `npm ci` in this directory. `npm test` runs adapter tests without credentials. The local server binds only to 127.0.0.1 on port 7357 and serves the Flutter web release from `build/web` alongside authenticated requests.
 
 ## Initialize the development key
 
@@ -29,6 +29,18 @@ The server reads these optional private settings.
 
 Run `npm start` after building the web app. Use `adb reverse tcp:7357 tcp:7357` for the Android emulator or a connected development device.
 
-The development server encrypts cloud connection tokens supplied through the app. The key does not protect the contents of `.env` or the Admin SDK file. Keep these files private and outside the checkout. When moving to a new computer, plan to reconnect providers or migrate to managed keys. Do not publish this server or expose the port to the LAN. Review provider terms before accepting credentials from anyone outside your own deployment.
+The development server encrypts cloud connection tokens supplied through the app. The key does not protect the contents of `.env` or the Admin SDK file. Keep these files private and outside the checkout. When moving to a new computer, plan to reconnect providers or migrate to managed keys. Do not expose the local port to the LAN. Review provider terms before accepting credentials from anyone outside your own deployment.
 
-spend.json in the private folder records spending on the owner's keys, with a cap per provider (local.mjs). Each call reserves an upper estimate and settles to the reported usage at the prices in spend.mjs. It is an estimate on this machine and does not set a billing limit with any provider. Other providers bill their own accounts for messages sent by users.
+Spending on the owner's keys is recorded in the Firestore document system/spend, with a cap per provider (local.mjs). The hosted and local servers share it. It starts from spend.json in the private folder the first time the local server records a cost. Each call reserves an upper estimate and settles to the reported usage at the prices in spend.mjs. It is an estimate and does not set a billing limit with any provider. Other providers bill their own accounts for messages sent by users.
+
+## Host on Firebase
+
+functions.mjs is the Firebase entry; index.mjs is the local one. Both use app.mjs. The website goes to Firebase Hosting and calls the function at its own address, because Hosting stops requests after 60 seconds. Hosting needs the Blaze plan. **Not deployed yet; get the owner's approval first.**
+
+1. Sign in: `npx firebase-tools@16 login`
+2. From this directory, store the settings without writing them to disk: `node hosting-settings.mjs | npx firebase-tools@16 functions:secrets:set OAKAI_SETTINGS --data-file -`
+3. Deploy the server: `npx firebase-tools@16 deploy --only functions`. Note the run.app address of `gateway`.
+4. Build with that address: `flutter build web --release --dart-define=OAKAI_API_ORIGIN=https://...run.app` and the same option for `flutter build apk`. Use the run.app address, not cloudfunctions.net.
+5. Publish the website: `npx firebase-tools@16 deploy --only hosting`
+
+After the first deployment, start a live voice call and leave it open to confirm that `watchlive` ends it after five minutes. Hosted code cannot reach LM Studio on a home network; the Android app connects to it directly.

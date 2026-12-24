@@ -28,11 +28,15 @@ test('an owner session is closed at its limit and settled to reported time', asy
     close() { this.dispatchEvent(new Event('close')); }
   }
   const settled = [];
-  superviseLive({ id: 's1', headers: {}, settle: x => settled.push(x), seconds: 0.01, Socket });
+  const ended = superviseLive({ id: 's1', headers: {}, settle: x => settled.push(x), seconds: 0.01, Socket });
   await new Promise(r => setTimeout(r, 40));
   assert.deepEqual(socket.sent, ['session.close']);
   socket.dispatchEvent(new MessageEvent('message', { data: '{"type":"session.closed","usage":{"seconds":60}}' }));
+  assert.equal(await ended, true);
   assert.deepEqual(settled, [liveCost(60)]);
+  const lost = superviseLive({ id: 's2', headers: {}, settle: () => assert.fail(), Socket });
+  socket.close();
+  assert.equal(await lost, false);
   assert.ok(liveCost(300) <= LIVE_RESERVE);
 });
 
