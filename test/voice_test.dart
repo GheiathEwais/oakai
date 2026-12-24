@@ -105,7 +105,7 @@ class _FakeSession extends ChangeNotifier implements Session {
   void stop() => stopped = true;
 
   @override
-  Future<void> send(
+  Future<bool> send(
     String text, {
     int? retryFrom,
     List<Data> files = const [],
@@ -126,6 +126,7 @@ class _FakeSession extends ChangeNotifier implements Session {
     reply['text'] = 'One. Two.';
     sending = false;
     notifyListeners();
+    return true;
   }
 
   @override

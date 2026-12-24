@@ -7,6 +7,7 @@ import 'session.dart';
 import 'document.dart';
 import 'model_library.dart';
 import 'voice.dart';
+import 'lm_studio.dart';
 
 /// AI setup is one hub with a page per topic, so each stays short.
 enum AiArea { home, cloud, local, tools, agents }
@@ -749,6 +750,16 @@ class _ConnectionModelsState extends _SettingsState<_ConnectionModels> {
                         ),
                       ),
               ),
+              if (connection['type'] == 'lmstudio' && connection['managed'] != true)
+                _Row(
+                  title: 'Manage and download models',
+                  detail: 'Load, unload, search and download',
+                  icon: Icons.download_rounded,
+                  onTap: () => _open(
+                    context,
+                    LmStudioPage(session: controller, connectionId: widget.id),
+                  ),
+                ),
               _Row(
                 title: 'Refresh models',
                 icon: Icons.refresh_rounded,
